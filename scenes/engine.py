@@ -15,8 +15,22 @@ from core.config_manager import ConfigManager
 from providers.base import BaseProvider
 
 
+def is_action_ignored(payload: dict[str, Any] | None) -> bool:
+    """Retorna True se o bloco/lâmpada estiver marcado como 'Ignorar / Não alterar' na cena."""
+    if not isinstance(payload, dict):
+        return True
+    if payload.get("enabled") is False or payload.get("ignore") is True:
+        return True
+    action_flag = str(payload.get("action") or "").strip().lower()
+    return action_flag in ("ignore", "skip", "none")
+
+
+def _strip_scene_meta(payload: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in payload.items() if k not in ("enabled", "action", "ignore")}
+
+
 class SceneEngine:
-    """Orquestra cenas salvas em `config/scenes.json` e o botão Master 'Apagar Tudo'."""
+    """Orquestra cenas salvas em `scenes_config.json` e o botão Master 'Apagar Tudo'."""
 
     def __init__(
         self,
@@ -54,7 +68,12 @@ class SceneEngine:
         return deleted
 
     def apply_scene(self, scene_id: str) -> dict[str, Any]:
-        """Executa todas as ações de uma cena em paralelo nos providers ativos."""
+        """Executa todas as ações ativas de uma cena em paralelo nos providers.
+
+        Blocos marcados com `enabled: false` ou `action: "ignore"` são pulados sem enviar
+        nenhum comando ao dispositivo. No `smart_lamp`, suporta tanto o formato legado
+        quanto o mapa individual `lamps: {<device_id>: {...}}`.
+        """
         scene = self.get_scene(scene_id)
         if scene is None:
             raise KeyError(f"Cena não encontrada: {scene_id!r}")
@@ -63,26 +82,88 @@ class SceneEngine:
         results: dict[str, dict[str, Any]] = {}
 
         def _run_action(provider_id: str, payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+            if is_action_ignored(payload):
+                return (
+                    provider_id,
+                    {
+                        "applied": False,
+                        "skipped": True,
+                        "ignored": True,
+                        "reason": "ignorado na cena",
+                    },
+                )
+
             provider = self._providers.get(provider_id)
             if provider is None:
                 return (
                     provider_id,
-                    {"applied": False, "skipped": True, "reason": "provider não habilitado"},
+                    {"applied": False, "skipped": True, "ignored": False, "reason": "provider não habilitado"},
                 )
+
+            # Lâmpadas Smart com configuração individual por device_id (`lamps: {id: {...}}`)
+            if provider_id == "smart_lamp" and isinstance(payload.get("lamps"), dict):
+                active_lamps: dict[str, dict[str, Any]] = {}
+                ignored_lamps: list[str] = []
+                for dev_id, sub in payload["lamps"].items():
+                    if not isinstance(sub, dict) or is_action_ignored(sub):
+                        ignored_lamps.append(str(dev_id))
+                    else:
+                        active_lamps[str(dev_id)] = _strip_scene_meta(sub)
+
+                if not active_lamps:
+                    return (
+                        provider_id,
+                        {
+                            "applied": False,
+                            "skipped": True,
+                            "ignored": True,
+                            "reason": "todas as lâmpadas ignoradas na cena",
+                            "ignored_lamps": ignored_lamps,
+                        },
+                    )
+
+                try:
+                    ok = provider.set_state({"lamps": active_lamps})
+                    return (
+                        provider_id,
+                        {
+                            "applied": bool(ok),
+                            "skipped": False,
+                            "ignored": False,
+                            "applied_lamps": list(active_lamps.keys()),
+                            "ignored_lamps": ignored_lamps,
+                            "error": None if ok else provider.get_status().error,
+                        },
+                    )
+                except Exception as exc:
+                    return (
+                        provider_id,
+                        {
+                            "applied": False,
+                            "skipped": False,
+                            "ignored": False,
+                            "applied_lamps": list(active_lamps.keys()),
+                            "ignored_lamps": ignored_lamps,
+                            "error": str(exc),
+                        },
+                    )
+
+            clean_payload = _strip_scene_meta(payload)
             try:
-                ok = provider.set_state(payload)
+                ok = provider.set_state(clean_payload)
                 return (
                     provider_id,
                     {
                         "applied": bool(ok),
                         "skipped": False,
+                        "ignored": False,
                         "error": None if ok else provider.get_status().error,
                     },
                 )
             except Exception as exc:
                 return (
                     provider_id,
-                    {"applied": False, "skipped": False, "error": str(exc)},
+                    {"applied": False, "skipped": False, "ignored": False, "error": str(exc)},
                 )
 
         if actions:

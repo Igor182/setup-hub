@@ -294,24 +294,87 @@ function renderScenesView() {
   `;
 }
 
+function isSceneActionEnabled(actionObj) {
+  if (!actionObj || typeof actionObj !== "object") return true;
+  if (actionObj.enabled === false || actionObj.ignore === true) return false;
+  const act = String(actionObj.action || "").trim().toLowerCase();
+  return !["ignore", "skip", "none"].includes(act);
+}
+
+function lampActionToModeKey(lampObj) {
+  const mode = String(lampObj?.mode || "white").toLowerCase();
+  if (mode === "colour" || mode === "color" || mode === "rgb") return "colour";
+  if (mode === "scene" || mode === "slide") return "slide";
+  const t = Number(lampObj?.colour_temp ?? 500);
+  return t < 350 ? "white_warm" : t > 650 ? "white_cool" : "white_neutral";
+}
+
+function buildLampActionPayload({ enabled, power, modeKey, color, brightness }) {
+  const base = {
+    enabled: Boolean(enabled),
+    power: Boolean(power),
+    brightness: Number(brightness || 800),
+    color: color || "#3291ff",
+  };
+  if (modeKey === "white_cool") return { ...base, mode: "white", colour_temp: 900 };
+  if (modeKey === "white_warm") return { ...base, mode: "white", colour_temp: 100 };
+  if (modeKey === "white_neutral") return { ...base, mode: "white", colour_temp: 500 };
+  if (modeKey === "colour") return { ...base, mode: "colour" };
+  return { ...base, mode: "scene", scene: "slide", speed: 75 };
+}
+
+function getRegisteredLampsForModal() {
+  const map = new Map();
+  const liveLamps = state.snapshot.providers.smart_lamp?.state?.lamps || [];
+  const cfgLamps = state.snapshot.config?.smart_lamps || [];
+  for (const l of liveLamps) {
+    if (l?.device_id) {
+      map.set(l.device_id, {
+        device_id: l.device_id,
+        name: l.name || l.device_id,
+        connected: Boolean(l.connected),
+      });
+    }
+  }
+  for (const l of cfgLamps) {
+    if (l?.device_id && !map.has(l.device_id)) {
+      map.set(l.device_id, {
+        device_id: l.device_id,
+        name: l.name || l.device_id,
+        connected: false,
+      });
+    }
+  }
+  return [...map.values()];
+}
+
 function renderSceneEditorModal() {
   if (!state.editingSceneId) return "";
   const scene = (state.snapshot.scenes || []).find((s) => s.id === state.editingSceneId);
   if (!scene) return "";
 
   const actions = scene.actions || {};
-  const lamp = actions.smart_lamp || { power: true, mode: "white", brightness: 800, colour_temp: 900 };
-  const bora = actions.tdagger_bora || { power: true, mode: "normalmente_ligado", color: "#ffffff", colorful: false, brightness: 80 };
-  const openrgb = actions.rgb_universal || { power: true, mode: "Full Lighted", color: "#3291ff", brightness: 80 };
-  const ds = actions.dualsense || { preset: "off", lightbar: "#3291ff" };
+  const lamp = actions.smart_lamp || { enabled: true, power: true, mode: "white", brightness: 800, colour_temp: 900 };
+  const bora = actions.tdagger_bora || { enabled: true, power: true, mode: "normalmente_ligado", color: "#ffffff", colorful: false, brightness: 80 };
+  const openrgb = actions.rgb_universal || { enabled: true, power: true, mode: "Full Lighted", color: "#3291ff", brightness: 80 };
+  const ds = actions.dualsense || { enabled: true, preset: "off", lightbar: "#3291ff" };
 
-  let lampModeKey = "white_cool";
-  if (lamp.mode === "colour" || lamp.mode === "color") lampModeKey = "colour";
-  else if (lamp.mode === "scene" || lamp.mode === "slide") lampModeKey = "slide";
-  else if (lamp.mode === "white") {
-    const t = Number(lamp.colour_temp ?? 500);
-    lampModeKey = t < 350 ? "white_warm" : t > 650 ? "white_cool" : "white_neutral";
-  }
+  const lampsBlockEnabled = isSceneActionEnabled(lamp);
+  const boraEnabled = isSceneActionEnabled(bora);
+  const rgbEnabled = isSceneActionEnabled(openrgb);
+  const dsEnabled = isSceneActionEnabled(ds);
+
+  const registeredLamps = getRegisteredLampsForModal();
+  const perLampMap = lamp.lamps && typeof lamp.lamps === "object" ? lamp.lamps : null;
+  const legacyLampDefaults = {
+    enabled: lampsBlockEnabled,
+    power: lamp.power !== false,
+    mode: lamp.mode || "white",
+    colour_temp: lamp.colour_temp ?? 900,
+    color: lamp.color || "#3291ff",
+    brightness: Number(lamp.brightness ?? 800),
+  };
+  const lampModeKey = lampActionToModeKey(legacyLampDefaults);
 
   const openrgbDevs = (state.snapshot.providers.rgb_universal?.state?.devices || []).filter((d) => d.source === "openrgb");
   const openrgbModes = openrgbDevs[0]?.modes_meta?.length
@@ -345,7 +408,7 @@ function renderSceneEditorModal() {
         <div class="modal-header">
           <div>
             <div class="card-title">Editar Cena: ${esc(scene.name)}</div>
-            <div class="card-subtitle">Salvo em <span class="mono">scenes_config.json</span> e sincronizado com a bandeja do Windows.</div>
+            <div class="card-subtitle">Salvo em <span class="mono">scenes_config.json</span> · Desmarque <strong>Incluir na cena</strong> para manter o dispositivo como está.</div>
           </div>
           <button type="button" id="btn-close-scene-modal" class="btn btn-sm">Fechar</button>
         </div>
@@ -362,125 +425,198 @@ function renderSceneEditorModal() {
             </div>
           </div>
 
-          <div class="modal-section">
+          <div class="modal-section ${lampsBlockEnabled ? "" : "is-ignored"}" id="ed-section-lamps">
             <div class="modal-section-head">
-              <span>Lâmpadas Smart (Tuya LAN)</span>
-              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:500">
-                <input id="ed-lamp-power" type="checkbox" ${lamp.power !== false ? "checked" : ""} /> Ligada
-              </label>
+              <div style="display:inline-flex;align-items:center;gap:8px">
+                <span>Lâmpadas Smart (Tuya LAN)</span>
+                <span class="ignore-badge">Ignorado na cena</span>
+              </div>
+              <div class="modal-head-controls">
+                <label><input id="ed-lamps-enabled" type="checkbox" ${lampsBlockEnabled ? "checked" : ""} /> Incluir na cena</label>
+                ${!registeredLamps.length ? `<label><input id="ed-lamp-power" type="checkbox" ${legacyLampDefaults.power ? "checked" : ""} ${lampsBlockEnabled ? "" : "disabled"} /> Ligada</label>` : ""}
+              </div>
             </div>
-            <div class="grid-3">
-              <div class="field">
-                <label class="field-label">Modo</label>
-                <select id="ed-lamp-mode">
-                  <option value="white_cool" ${lampModeKey === "white_cool" ? "selected" : ""}>Branco Frio</option>
-                  <option value="white_neutral" ${lampModeKey === "white_neutral" ? "selected" : ""}>Branco Neutro</option>
-                  <option value="white_warm" ${lampModeKey === "white_warm" ? "selected" : ""}>Amarelo Quente</option>
-                  <option value="colour" ${lampModeKey === "colour" ? "selected" : ""}>Cor Estática (RGB)</option>
-                  <option value="slide" ${lampModeKey === "slide" ? "selected" : ""}>Modo Slide / Dinâmico</option>
-                </select>
-              </div>
-              <div class="field">
-                <label class="field-label">Cor RGB</label>
-                <div class="color-input-wrap" style="width:100%"><input id="ed-lamp-color" type="color" value="${esc(lamp.color || "#3291ff")}" /></div>
-              </div>
-              <div class="field">
-                <label class="field-label">Brilho (10–1000)</label>
-                <input id="ed-lamp-bright" type="number" min="10" max="1000" step="10" value="${Number(lamp.brightness ?? 800)}" />
-              </div>
+            <div class="modal-section-fields">
+              ${registeredLamps.length ? `
+                <div class="modal-lamp-list">
+                  ${registeredLamps.map((l) => {
+                    const entry = perLampMap && perLampMap[l.device_id] ? perLampMap[l.device_id] : legacyLampDefaults;
+                    const lEnabled = isSceneActionEnabled(entry);
+                    const lPower = entry.power !== false;
+                    const lModeKey = lampActionToModeKey(entry);
+                    const lColor = entry.color || "#3291ff";
+                    const lBright = Number(entry.brightness ?? 800);
+                    const lDisabled = !lampsBlockEnabled || !lEnabled;
+                    return `
+                      <div class="modal-lamp-card ${lEnabled ? "" : "is-ignored"}" data-ed-lamp-card="${esc(l.device_id)}">
+                        <div class="modal-lamp-head">
+                          <div style="display:inline-flex;align-items:center;gap:7px">
+                            <span class="dot ${l.connected ? "online" : ""}"></span>
+                            <span>${esc(l.name)}</span>
+                            <span class="ignore-badge">Ignorado</span>
+                          </div>
+                          <div class="modal-head-controls">
+                            <label><input type="checkbox" data-ed-lamp-enabled="${esc(l.device_id)}" ${lEnabled ? "checked" : ""} ${lampsBlockEnabled ? "" : "disabled"} /> Incluir na cena</label>
+                            <label><input type="checkbox" data-ed-lamp-power="${esc(l.device_id)}" ${lPower ? "checked" : ""} ${lDisabled ? "disabled" : ""} /> Ligada</label>
+                          </div>
+                        </div>
+                        <div class="modal-lamp-fields grid-3">
+                          <div class="field">
+                            <label class="field-label">Modo</label>
+                            <select data-ed-lamp-mode="${esc(l.device_id)}" ${lDisabled ? "disabled" : ""}>
+                              <option value="white_cool" ${lModeKey === "white_cool" ? "selected" : ""}>Branco Frio</option>
+                              <option value="white_neutral" ${lModeKey === "white_neutral" ? "selected" : ""}>Branco Neutro</option>
+                              <option value="white_warm" ${lModeKey === "white_warm" ? "selected" : ""}>Amarelo Quente</option>
+                              <option value="colour" ${lModeKey === "colour" ? "selected" : ""}>Cor Estática (RGB)</option>
+                              <option value="slide" ${lModeKey === "slide" ? "selected" : ""}>Modo Slide / Dinâmico</option>
+                            </select>
+                          </div>
+                          <div class="field">
+                            <label class="field-label">Cor RGB</label>
+                            <div class="color-input-wrap" style="width:100%"><input type="color" data-ed-lamp-color="${esc(l.device_id)}" value="${esc(lColor)}" ${lDisabled ? "disabled" : ""} /></div>
+                          </div>
+                          <div class="field">
+                            <label class="field-label">Brilho (10–1000)</label>
+                            <input type="number" data-ed-lamp-bright="${esc(l.device_id)}" min="10" max="1000" step="10" value="${lBright}" ${lDisabled ? "disabled" : ""} />
+                          </div>
+                        </div>
+                      </div>
+                    `;
+                  }).join("")}
+                </div>
+              ` : `
+                <div class="grid-3">
+                  <div class="field">
+                    <label class="field-label">Modo</label>
+                    <select id="ed-lamp-mode" ${lampsBlockEnabled ? "" : "disabled"}>
+                      <option value="white_cool" ${lampModeKey === "white_cool" ? "selected" : ""}>Branco Frio</option>
+                      <option value="white_neutral" ${lampModeKey === "white_neutral" ? "selected" : ""}>Branco Neutro</option>
+                      <option value="white_warm" ${lampModeKey === "white_warm" ? "selected" : ""}>Amarelo Quente</option>
+                      <option value="colour" ${lampModeKey === "colour" ? "selected" : ""}>Cor Estática (RGB)</option>
+                      <option value="slide" ${lampModeKey === "slide" ? "selected" : ""}>Modo Slide / Dinâmico</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label class="field-label">Cor RGB</label>
+                    <div class="color-input-wrap" style="width:100%"><input id="ed-lamp-color" type="color" value="${esc(legacyLampDefaults.color)}" ${lampsBlockEnabled ? "" : "disabled"} /></div>
+                  </div>
+                  <div class="field">
+                    <label class="field-label">Brilho (10–1000)</label>
+                    <input id="ed-lamp-bright" type="number" min="10" max="1000" step="10" value="${legacyLampDefaults.brightness}" ${lampsBlockEnabled ? "" : "disabled"} />
+                  </div>
+                </div>
+              `}
             </div>
           </div>
 
-          <div class="modal-section">
+          <div class="modal-section ${boraEnabled ? "" : "is-ignored"}" id="ed-section-bora">
             <div class="modal-section-head">
-              <span>T-Dagger Bora RGB</span>
-              <div style="display:inline-flex;align-items:center;gap:12px;font-size:12px;font-weight:500">
-                <label style="display:inline-flex;align-items:center;gap:5px"><input id="ed-bora-colorful" type="checkbox" ${bora.colorful ? "checked" : ""} /> Colorido</label>
-                <label style="display:inline-flex;align-items:center;gap:5px"><input id="ed-bora-power" type="checkbox" ${bora.power !== false ? "checked" : ""} /> Ligado</label>
+              <div style="display:inline-flex;align-items:center;gap:8px">
+                <span>T-Dagger Bora RGB</span>
+                <span class="ignore-badge">Ignorado na cena</span>
+              </div>
+              <div class="modal-head-controls">
+                <label><input id="ed-bora-enabled" type="checkbox" ${boraEnabled ? "checked" : ""} /> Incluir na cena</label>
+                <label><input id="ed-bora-colorful" type="checkbox" ${bora.colorful ? "checked" : ""} ${boraEnabled ? "" : "disabled"} /> Colorido</label>
+                <label><input id="ed-bora-power" type="checkbox" ${bora.power !== false ? "checked" : ""} ${boraEnabled ? "" : "disabled"} /> Ligado</label>
               </div>
             </div>
-            <div class="grid-3">
+            <div class="modal-section-fields grid-3">
               <div class="field">
                 <label class="field-label">Modo</label>
-                <select id="ed-bora-mode">
+                <select id="ed-bora-mode" ${boraEnabled ? "" : "disabled"}>
                   ${boraModes.map((m) => `<option value="${esc(m.id)}" ${bora.mode === m.id ? "selected" : ""}>${esc(m.label)}</option>`).join("")}
                 </select>
               </div>
               <div class="field">
                 <label class="field-label">Cor RGB</label>
-                <div class="color-input-wrap" style="width:100%"><input id="ed-bora-color" type="color" value="${esc(bora.color || "#ffffff")}" /></div>
+                <div class="color-input-wrap" style="width:100%"><input id="ed-bora-color" type="color" value="${esc(bora.color || "#ffffff")}" ${boraEnabled ? "" : "disabled"} /></div>
               </div>
               <div class="field">
                 <label class="field-label">Brilho (0–100%)</label>
-                <input id="ed-bora-bright" type="number" min="0" max="100" step="5" value="${Number(bora.brightness ?? 80)}" />
+                <input id="ed-bora-bright" type="number" min="0" max="100" step="5" value="${Number(bora.brightness ?? 80)}" ${boraEnabled ? "" : "disabled"} />
               </div>
             </div>
           </div>
 
-          <div class="modal-section">
+          <div class="modal-section ${rgbEnabled ? "" : "is-ignored"}" id="ed-section-rgb">
             <div class="modal-section-head">
-              <span>Periféricos OpenRGB</span>
-              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:500">
-                <input id="ed-rgb-power" type="checkbox" ${openrgb.power !== false ? "checked" : ""} /> Ligado
-              </label>
+              <div style="display:inline-flex;align-items:center;gap:8px">
+                <span>Periféricos OpenRGB</span>
+                <span class="ignore-badge">Ignorado na cena</span>
+              </div>
+              <div class="modal-head-controls">
+                <label><input id="ed-rgb-enabled" type="checkbox" ${rgbEnabled ? "checked" : ""} /> Incluir na cena</label>
+                <label><input id="ed-rgb-power" type="checkbox" ${openrgb.power !== false ? "checked" : ""} ${rgbEnabled ? "" : "disabled"} /> Ligado</label>
+              </div>
             </div>
-            <div class="grid-3">
+            <div class="modal-section-fields grid-3">
               <div class="field">
                 <label class="field-label">Modo</label>
-                <select id="ed-rgb-mode">
+                <select id="ed-rgb-mode" ${rgbEnabled ? "" : "disabled"}>
                   ${openrgbModes.map((m) => `<option value="${esc(m)}" ${openrgb.mode === m ? "selected" : ""}>${esc(m)}</option>`).join("")}
                 </select>
               </div>
               <div class="field">
                 <label class="field-label">Cor RGB</label>
-                <div class="color-input-wrap" style="width:100%"><input id="ed-rgb-color" type="color" value="${esc(openrgb.color || "#3291ff")}" /></div>
+                <div class="color-input-wrap" style="width:100%"><input id="ed-rgb-color" type="color" value="${esc(openrgb.color || "#3291ff")}" ${rgbEnabled ? "" : "disabled"} /></div>
               </div>
               <div class="field">
                 <label class="field-label">Brilho (0–100%)</label>
-                <input id="ed-rgb-bright" type="number" min="0" max="100" step="5" value="${Number(openrgb.brightness ?? 80)}" />
+                <input id="ed-rgb-bright" type="number" min="0" max="100" step="5" value="${Number(openrgb.brightness ?? 80)}" ${rgbEnabled ? "" : "disabled"} />
               </div>
             </div>
           </div>
 
-          <div class="modal-section">
-            <div class="modal-section-head"><span>Sony DualSense</span></div>
-            <div class="grid-3">
-              <div class="field">
-                <label class="field-label">Controle Alvo</label>
-                <select id="ed-ds-controller">
-                  <option value="all" ${dsTargetId === "all" ? "selected" : ""}>Todos os Controles</option>
-                  ${dsControllers.map((c) => `
-                    <option value="${esc(c.controller_id)}" ${dsTargetId === c.controller_id ? "selected" : ""}>${esc(c.name)} (${esc(c.connection_type || c.transport?.toUpperCase() || "")})</option>
-                  `).join("")}
-                  ${!dsTargetKnown ? `<option value="${esc(dsTargetId)}" selected>${esc(dsTargetId)} (offline)</option>` : ""}
-                </select>
+          <div class="modal-section ${dsEnabled ? "" : "is-ignored"}" id="ed-section-ds">
+            <div class="modal-section-head">
+              <div style="display:inline-flex;align-items:center;gap:8px">
+                <span>Sony DualSense</span>
+                <span class="ignore-badge">Ignorado na cena</span>
               </div>
-              <div class="field">
-                <label class="field-label">Preset de Gatilhos (L2/R2)</label>
-                <select id="ed-ds-preset">
-                  ${Object.entries(dsPresets).map(([k, lbl]) => `<option value="${esc(k)}" ${(ds.preset || "off") === k ? "selected" : ""}>${esc(lbl)}</option>`).join("")}
-                </select>
-              </div>
-              <div class="field">
-                <label class="field-label">Cor da Lightbar (<span class="mono">#000000</span> = apagada)</label>
-                <div class="color-input-wrap" style="width:100%"><input id="ed-ds-lightbar" type="color" value="${esc(ds.lightbar || "#3291ff")}" /></div>
+              <div class="modal-head-controls">
+                <label><input id="ed-ds-enabled" type="checkbox" ${dsEnabled ? "checked" : ""} /> Incluir na cena</label>
               </div>
             </div>
-            <div class="grid-2" style="margin-top:10px">
-              <div class="field">
-                <label class="field-label">LED Inferior (Jogador)</label>
-                <select id="ed-ds-player-led">
-                  <option value="true" ${ds.player_led !== false && ds.player_leds_mask !== 0 ? "selected" : ""}>Ligado (Padrão do Jogador)</option>
-                  <option value="false" ${ds.player_led === false || ds.player_leds_mask === 0 ? "selected" : ""}>Desligado (0x00 — Apagado)</option>
-                </select>
+            <div class="modal-section-fields">
+              <div class="grid-3">
+                <div class="field">
+                  <label class="field-label">Controle Alvo</label>
+                  <select id="ed-ds-controller" ${dsEnabled ? "" : "disabled"}>
+                    <option value="all" ${dsTargetId === "all" ? "selected" : ""}>Todos os Controles</option>
+                    ${dsControllers.map((c) => `
+                      <option value="${esc(c.controller_id)}" ${dsTargetId === c.controller_id ? "selected" : ""}>${esc(c.name)} (${esc(c.connection_type || c.transport?.toUpperCase() || "")})</option>
+                    `).join("")}
+                    ${!dsTargetKnown ? `<option value="${esc(dsTargetId)}" selected>${esc(dsTargetId)} (offline)</option>` : ""}
+                  </select>
+                </div>
+                <div class="field">
+                  <label class="field-label">Preset de Gatilhos (L2/R2)</label>
+                  <select id="ed-ds-preset" ${dsEnabled ? "" : "disabled"}>
+                    ${Object.entries(dsPresets).map(([k, lbl]) => `<option value="${esc(k)}" ${(ds.preset || "off") === k ? "selected" : ""}>${esc(lbl)}</option>`).join("")}
+                  </select>
+                </div>
+                <div class="field">
+                  <label class="field-label">Cor da Lightbar (<span class="mono">#000000</span> = apagada)</label>
+                  <div class="color-input-wrap" style="width:100%"><input id="ed-ds-lightbar" type="color" value="${esc(ds.lightbar || "#3291ff")}" ${dsEnabled ? "" : "disabled"} /></div>
+                </div>
               </div>
-              <div class="field">
-                <label class="field-label">LED do Microfone (Mute)</label>
-                <select id="ed-ds-mic-led">
-                  <option value="off" ${(ds.mic_led || "off") === "off" ? "selected" : ""}>Desligado (0x00)</option>
-                  <option value="on" ${ds.mic_led === "on" || ds.mic_led === 1 ? "selected" : ""}>Ligado (0x01)</option>
-                  <option value="pulse" ${ds.mic_led === "pulse" || ds.mic_led === 2 ? "selected" : ""}>Pulsando (0x02)</option>
-                </select>
+              <div class="grid-2" style="margin-top:10px">
+                <div class="field">
+                  <label class="field-label">LED Inferior (Jogador)</label>
+                  <select id="ed-ds-player-led" ${dsEnabled ? "" : "disabled"}>
+                    <option value="true" ${ds.player_led !== false && ds.player_leds_mask !== 0 ? "selected" : ""}>Ligado (Padrão do Jogador)</option>
+                    <option value="false" ${ds.player_led === false || ds.player_leds_mask === 0 ? "selected" : ""}>Desligado (0x00 — Apagado)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label class="field-label">LED do Microfone (Mute)</label>
+                  <select id="ed-ds-mic-led" ${dsEnabled ? "" : "disabled"}>
+                    <option value="off" ${(ds.mic_led || "off") === "off" ? "selected" : ""}>Desligado (0x00)</option>
+                    <option value="on" ${ds.mic_led === "on" || ds.mic_led === 1 ? "selected" : ""}>Ligado (0x01)</option>
+                    <option value="pulse" ${ds.mic_led === "pulse" || ds.mic_led === 2 ? "selected" : ""}>Pulsando (0x02)</option>
+                  </select>
+                </div>
               </div>
             </div>
           </div>
@@ -1346,22 +1482,89 @@ function bindViewEvents() {
   }
   const formSceneEd = $("#form-scene-editor");
   if (formSceneEd) {
+    const syncSectionDisabled = (sectionSel, masterChkSel) => {
+      const sec = $(sectionSel);
+      const chk = $(masterChkSel);
+      if (!sec || !chk) return;
+      const update = () => {
+        const on = chk.checked;
+        sec.classList.toggle("is-ignored", !on);
+        $$("input, select", sec).forEach((el) => {
+          if (el === chk) return;
+          if (el.dataset.edLampEnabled) {
+            el.disabled = !on;
+            return;
+          }
+          const lampCard = el.closest("[data-ed-lamp-card]");
+          if (lampCard) {
+            const lampChk = $("[data-ed-lamp-enabled]", lampCard);
+            el.disabled = !on || (lampChk && !lampChk.checked);
+          } else {
+            el.disabled = !on;
+          }
+        });
+      };
+      chk.onchange = update;
+    };
+
+    syncSectionDisabled("#ed-section-lamps", "#ed-lamps-enabled");
+    syncSectionDisabled("#ed-section-bora", "#ed-bora-enabled");
+    syncSectionDisabled("#ed-section-rgb", "#ed-rgb-enabled");
+    syncSectionDisabled("#ed-section-ds", "#ed-ds-enabled");
+
+    $$("[data-ed-lamp-enabled]").forEach((lampChk) => {
+      lampChk.onchange = () => {
+        const card = lampChk.closest("[data-ed-lamp-card]");
+        if (!card) return;
+        const masterOn = $("#ed-lamps-enabled")?.checked !== false;
+        const on = lampChk.checked;
+        card.classList.toggle("is-ignored", !on);
+        $$("input, select", card).forEach((el) => {
+          if (el === lampChk) return;
+          el.disabled = !masterOn || !on;
+        });
+      };
+    });
+
     formSceneEd.onsubmit = async (ev) => {
       ev.preventDefault();
       const orig = (state.snapshot.scenes || []).find((s) => s.id === state.editingSceneId);
       if (!orig) return;
 
-      const lampModeSel = $("#ed-lamp-mode").value;
-      const lampBright = Number($("#ed-lamp-bright").value || 800);
-      const lampPower = $("#ed-lamp-power").checked;
-      let smartLampAction = { power: lampPower };
-      if (lampPower) {
-        if (lampModeSel === "white_cool") smartLampAction = { power: true, mode: "white", brightness: lampBright, colour_temp: 900 };
-        else if (lampModeSel === "white_warm") smartLampAction = { power: true, mode: "white", brightness: lampBright, colour_temp: 100 };
-        else if (lampModeSel === "white_neutral") smartLampAction = { power: true, mode: "white", brightness: lampBright, colour_temp: 500 };
-        else if (lampModeSel === "colour") smartLampAction = { power: true, mode: "colour", color: $("#ed-lamp-color").value, brightness: lampBright };
-        else smartLampAction = { power: true, mode: "scene", scene: "slide", speed: 75, brightness: lampBright };
+      const lampsBlockEnabled = $("#ed-lamps-enabled")?.checked !== false;
+      const lampCards = $$("[data-ed-lamp-card]", formSceneEd);
+      let smartLampAction;
+      if (lampCards.length) {
+        const existingPerLamp = orig.actions?.smart_lamp?.lamps && typeof orig.actions.smart_lamp.lamps === "object"
+          ? { ...orig.actions.smart_lamp.lamps }
+          : {};
+        for (const card of lampCards) {
+          const devId = card.dataset.edLampCard;
+          existingPerLamp[devId] = buildLampActionPayload({
+            enabled: $("[data-ed-lamp-enabled]", card)?.checked !== false,
+            power: $("[data-ed-lamp-power]", card)?.checked !== false,
+            modeKey: $("[data-ed-lamp-mode]", card)?.value || "white_cool",
+            color: $("[data-ed-lamp-color]", card)?.value || "#3291ff",
+            brightness: Number($("[data-ed-lamp-bright]", card)?.value || 800),
+          });
+        }
+        smartLampAction = {
+          enabled: lampsBlockEnabled,
+          lamps: existingPerLamp,
+        };
+      } else {
+        smartLampAction = buildLampActionPayload({
+          enabled: lampsBlockEnabled,
+          power: $("#ed-lamp-power")?.checked !== false,
+          modeKey: $("#ed-lamp-mode")?.value || "white_cool",
+          color: $("#ed-lamp-color")?.value || "#3291ff",
+          brightness: Number($("#ed-lamp-bright")?.value || 800),
+        });
       }
+
+      const boraEnabled = $("#ed-bora-enabled")?.checked !== false;
+      const rgbEnabled = $("#ed-rgb-enabled")?.checked !== false;
+      const dsEnabled = $("#ed-ds-enabled")?.checked !== false;
 
       const updatedScene = {
         ...orig,
@@ -1369,24 +1572,23 @@ function bindViewEvents() {
         description: $("#ed-scene-desc").value.trim(),
         actions: {
           smart_lamp: smartLampAction,
-          tdagger_bora: $("#ed-bora-power").checked
-            ? {
-                power: true,
-                mode: $("#ed-bora-mode").value,
-                color: $("#ed-bora-color").value,
-                colorful: $("#ed-bora-colorful").checked,
-                brightness: Number($("#ed-bora-bright").value || 80),
-              }
-            : { power: false },
-          rgb_universal: $("#ed-rgb-power").checked
-            ? {
-                power: true,
-                mode: $("#ed-rgb-mode").value,
-                color: $("#ed-rgb-color").value,
-                brightness: Number($("#ed-rgb-bright").value || 80),
-              }
-            : { power: false },
+          tdagger_bora: {
+            enabled: boraEnabled,
+            power: $("#ed-bora-power").checked,
+            mode: $("#ed-bora-mode").value,
+            color: $("#ed-bora-color").value,
+            colorful: $("#ed-bora-colorful").checked,
+            brightness: Number($("#ed-bora-bright").value || 80),
+          },
+          rgb_universal: {
+            enabled: rgbEnabled,
+            power: $("#ed-rgb-power").checked,
+            mode: $("#ed-rgb-mode").value,
+            color: $("#ed-rgb-color").value,
+            brightness: Number($("#ed-rgb-bright").value || 80),
+          },
           dualsense: {
+            enabled: dsEnabled,
             controller_id: $("#ed-ds-controller").value || "all",
             preset: $("#ed-ds-preset").value,
             lightbar: $("#ed-ds-lightbar").value,

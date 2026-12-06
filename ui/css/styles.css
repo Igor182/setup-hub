@@ -769,14 +769,99 @@ select:focus, input[type="text"]:focus, input[type="number"]:focus, input[type="
   display: flex;
   flex-direction: column;
   gap: 12px;
+  transition: border-color 160ms ease, background 160ms ease;
+}
+
+.modal-section.is-ignored {
+  border-style: dashed;
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.01);
+}
+
+.modal-section-fields,
+.modal-lamp-fields {
+  transition: opacity 160ms ease;
+}
+
+.modal-section.is-ignored .modal-section-fields,
+.modal-lamp-card.is-ignored .modal-lamp-fields {
+  opacity: 0.36;
+  pointer-events: none;
 }
 
 .modal-section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
   font-weight: 600;
   font-size: 13.5px;
+}
+
+.modal-head-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-fg);
+}
+
+.modal-head-controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  color: var(--fg);
+}
+
+.ignore-badge {
+  display: none;
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: 99px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--muted-fg);
+}
+
+.modal-section.is-ignored > .modal-section-head .ignore-badge,
+.modal-lamp-card.is-ignored > .modal-lamp-head .ignore-badge {
+  display: inline-flex;
+}
+
+.modal-lamp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.modal-lamp-card {
+  padding: 11px 13px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.025);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color 160ms ease;
+}
+
+.modal-lamp-card.is-ignored {
+  border-style: dashed;
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.modal-lamp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
 }
 
 /* Regras de Jogos DualSense */

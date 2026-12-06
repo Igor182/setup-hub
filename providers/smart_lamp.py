@@ -723,8 +723,12 @@ class SmartLampProvider(BaseProvider):
         """Aplica comandos em todas as lâmpadas ou em uma lâmpada específica (`device_id` / `lamp`).
 
         Também aceita `{"lamps": {"<device_id>": { ... }}}` para controlar múltiplas lâmpadas
-        com estados diferentes em uma única chamada (ex.: Cenas).
+        com estados diferentes em uma única chamada (ex.: Cenas), pulando lâmpadas marcadas
+        com `enabled: false` ou `action: "ignore"`.
         """
+        if payload.get("enabled") is False or payload.get("ignore") is True or str(payload.get("action") or "").strip().lower() in ("ignore", "skip", "none"):
+            return True
+
         with self._lock:
             if not self._units:
                 self.reload_devices()
@@ -735,13 +739,21 @@ class SmartLampProvider(BaseProvider):
             # Suporte a overrides individuais por lâmpada em uma mesma cena
             if isinstance(payload.get("lamps"), dict):
                 any_ok = False
+                any_attempted = False
                 for dev_id, sub_payload in payload["lamps"].items():
                     if not isinstance(sub_payload, dict):
                         continue
+                    if (
+                        sub_payload.get("enabled") is False
+                        or sub_payload.get("ignore") is True
+                        or str(sub_payload.get("action") or "").strip().lower() in ("ignore", "skip", "none")
+                    ):
+                        continue
+                    any_attempted = True
                     merged = {**sub_payload, "device_id": dev_id}
                     if self.set_state(merged):
                         any_ok = True
-                return any_ok
+                return True if not any_attempted else any_ok
 
             targets = self._resolve_target_units(payload)
             if not targets:

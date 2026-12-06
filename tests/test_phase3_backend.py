@@ -121,6 +121,92 @@ def run_phase3_tests() -> None:
             assert mock_bora.state["power"] is False
             assert mock_ds.state["reset"] is True
 
+            # Cena personalizada com modo 'Ignorar / Não alterar' e configuração individual por lâmpada
+            custom_scene = {
+                "id": "custom_partial",
+                "name": "Só Quarto (Ignorar Periféricos)",
+                "description": "Altera apenas lâmpada 1 e pula lâmpada 2, teclado e DualSense.",
+                "actions": {
+                    "smart_lamp": {
+                        "enabled": True,
+                        "lamps": {
+                            "lamp_quarto": {
+                                "enabled": True,
+                                "power": True,
+                                "mode": "colour",
+                                "color": "#ff8c2b",
+                                "brightness": 550,
+                            },
+                            "lamp_sala": {
+                                "enabled": False,
+                                "power": False,
+                                "mode": "white",
+                                "brightness": 100,
+                            },
+                        },
+                    },
+                    "tdagger_bora": {
+                        "enabled": False,
+                        "power": True,
+                        "mode": "normalmente_ligado",
+                        "color": "#00ff00",
+                    },
+                    "dualsense": {
+                        "action": "ignore",
+                        "preset": "shooter",
+                        "lightbar": "#ff0000",
+                    },
+                    "rgb_universal": {
+                        "enabled": False,
+                        "power": False,
+                    },
+                },
+            }
+            r_upsert = client.post("/api/scenes", json=custom_scene)
+            assert r_upsert.status_code == 200
+
+            mock_lamp.calls.clear()
+            mock_bora.calls.clear()
+            mock_ds.calls.clear()
+            mock_rgb.calls.clear()
+
+            r_partial = client.post("/api/scenes/custom_partial/apply")
+            assert r_partial.status_code == 200
+            partial_res = r_partial.json()["results"]
+            # Teclado, DualSense e OpenRGB NÃO devem receber nenhum comando!
+            assert len(mock_bora.calls) == 0 and partial_res["tdagger_bora"]["ignored"] is True
+            assert len(mock_ds.calls) == 0 and partial_res["dualsense"]["ignored"] is True
+            assert len(mock_rgb.calls) == 0 and partial_res["rgb_universal"]["ignored"] is True
+            # Apenas lamp_quarto foi enviada para o smart_lamp; lamp_sala foi ignorada!
+            assert len(mock_lamp.calls) == 1
+            sent_lamps = mock_lamp.calls[0]["lamps"]
+            assert list(sent_lamps.keys()) == ["lamp_quarto"]
+            assert sent_lamps["lamp_quarto"]["color"] == "#ff8c2b"
+            assert "enabled" not in sent_lamps["lamp_quarto"]
+            assert partial_res["smart_lamp"]["applied_lamps"] == ["lamp_quarto"]
+            assert partial_res["smart_lamp"]["ignored_lamps"] == ["lamp_sala"]
+
+            # Caso onde TODAS as lâmpadas individuais estão ignoradas -> nenhum envio para smart_lamp
+            all_ignored_lamps_scene = {
+                "id": "custom_all_lamps_ignored",
+                "name": "Sem Lâmpadas",
+                "actions": {
+                    "smart_lamp": {
+                        "enabled": True,
+                        "lamps": {
+                            "lamp_quarto": {"enabled": False, "power": False},
+                            "lamp_sala": {"action": "ignore", "power": True},
+                        },
+                    },
+                },
+            }
+            assert client.post("/api/scenes", json=all_ignored_lamps_scene).status_code == 200
+            mock_lamp.calls.clear()
+            r_none = client.post("/api/scenes/custom_all_lamps_ignored/apply")
+            assert r_none.status_code == 200
+            assert len(mock_lamp.calls) == 0
+            assert r_none.json()["results"]["smart_lamp"]["ignored"] is True
+
             # Teste de Debounce via WebSocket (5 atualizações rápidas de slider -> coalescidas em 1 envio!)
             mock_lamp.calls.clear()
             with client.websocket_connect("/ws") as ws:
