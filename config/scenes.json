@@ -1,0 +1,155 @@
+{
+  "scenes": [
+    {
+      "id": "work_focus",
+      "name": "Trabalho / Foco",
+      "description": "Lâmpadas em Branco Frio (80%), teclado/periféricos em branco neutro discreto e DualSense em standby.",
+      "icon": "briefcase",
+      "accent": "#e5e7eb",
+      "actions": {
+        "smart_lamp": {
+          "power": true,
+          "mode": "white",
+          "brightness": 800,
+          "colour_temp": 900
+        },
+        "tdagger_bora": {
+          "power": true,
+          "mode": "static",
+          "color": "#f4f6fa",
+          "brightness": 80
+        },
+        "rgb_universal": {
+          "power": true,
+          "mode": "static",
+          "color": "#f4f6fa",
+          "brightness": 75
+        },
+        "dualsense": {
+          "preset": "off",
+          "lightbar": "#ffffff"
+        }
+      }
+    },
+    {
+      "id": "comfort_night",
+      "name": "Conforto / Noturno",
+      "description": "Lâmpadas em Amarelo Quente (40%) e teclado/periféricos em âmbar suave para descanso visual.",
+      "icon": "moon",
+      "accent": "#f59e0b",
+      "actions": {
+        "smart_lamp": {
+          "power": true,
+          "mode": "white",
+          "brightness": 400,
+          "colour_temp": 100
+        },
+        "tdagger_bora": {
+          "power": true,
+          "mode": "static",
+          "color": "#ff8c2b",
+          "brightness": 40
+        },
+        "rgb_universal": {
+          "power": true,
+          "mode": "static",
+          "color": "#ff8c2b",
+          "brightness": 35
+        },
+        "dualsense": {
+          "preset": "off",
+          "lightbar": "#ff7a1a"
+        }
+      }
+    },
+    {
+      "id": "slide_rgb",
+      "name": "Modo Slide / RGB",
+      "description": "Lâmpadas no modo dinâmico Slide (transição contínua de cores) e teclado/periféricos em Wave/Spectrum.",
+      "icon": "sparkles",
+      "accent": "#a855f7",
+      "actions": {
+        "smart_lamp": {
+          "power": true,
+          "mode": "scene",
+          "scene": "slide",
+          "speed": 75,
+          "brightness": 950
+        },
+        "tdagger_bora": {
+          "power": true,
+          "mode": "wave",
+          "color": "#2874cc",
+          "brightness": 100,
+          "speed": 50,
+          "rainbow": true
+        },
+        "rgb_universal": {
+          "power": true,
+          "mode": "wave",
+          "speed": 70,
+          "brightness": 100
+        },
+        "dualsense": {
+          "preset": "off",
+          "lightbar": "#3291ff"
+        }
+      }
+    },
+    {
+      "id": "gaming_dualsense",
+      "name": "Modo Jogo (DualSense)",
+      "description": "Iluminação ambiente reduzida, teclado/periféricos em cor temática e gatilhos adaptáveis no DualSense.",
+      "icon": "gamepad",
+      "accent": "#3291ff",
+      "actions": {
+        "smart_lamp": {
+          "power": true,
+          "mode": "colour",
+          "color": "#1a3bff",
+          "brightness": 250
+        },
+        "tdagger_bora": {
+          "power": true,
+          "mode": "static",
+          "color": "#2874cc",
+          "brightness": 90
+        },
+        "rgb_universal": {
+          "power": true,
+          "mode": "reactive",
+          "color": "#3291ff",
+          "brightness": 80,
+          "speed": 65
+        },
+        "dualsense": {
+          "preset": "shooter",
+          "lightbar": "#3291ff"
+        }
+      }
+    },
+    {
+      "id": "all_off",
+      "name": "Apagar Tudo",
+      "description": "Desliga todas as lâmpadas smart, apaga LEDs do teclado e periféricos e libera os gatilhos do DualSense.",
+      "icon": "power",
+      "accent": "#ef4444",
+      "is_master_off": true,
+      "actions": {
+        "smart_lamp": {
+          "power": false
+        },
+        "tdagger_bora": {
+          "power": false
+        },
+        "rgb_universal": {
+          "power": false
+        },
+        "dualsense": {
+          "reset": true,
+          "lightbar": "#000000"
+        }
+      }
+    }
+  ]
+}

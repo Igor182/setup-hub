@@ -1,0 +1,17 @@
+# Hardware Providers
+tinytuya>=1.15.0
+openrgb-python>=0.2.15
+hidapi>=0.14.0
+
+# Core & Config
+python-dotenv>=1.0.1
+pydantic>=2.7.0
+
+# Local Backend & UI Shell (WebView2)
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+pywebview>=5.2
+
+# Windows System Tray
+pystray>=0.19.5
+Pillow>=10.4.0
