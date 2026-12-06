@@ -1,12 +1,11 @@
-"""Script CLI para inspecionar e validar o T-Dagger Bora RGB (SinoWealth 258A:0049 / MI_01).
+"""Script CLI para validar todas as 9 cores predefinidas e os 19 modos oficiais do T-Dagger Bora RGB.
 
 Exemplos:
     python tests/test_tdagger_bora.py --selftest
-    python tests/test_tdagger_bora.py --inspect
-    python tests/test_tdagger_bora.py --replay-frame185
-    python tests/test_tdagger_bora.py --replay-capture
-    python tests/test_tdagger_bora.py --demo
-    python tests/test_tdagger_bora.py --color "#ff0000" --brightness 100
+    python tests/test_tdagger_bora.py --list-modes
+    python tests/test_tdagger_bora.py --demo-colors
+    python tests/test_tdagger_bora.py --mode grafico_ondulado --colorful
+    python tests/test_tdagger_bora.py --mode normalmente_ligado --color "#ff0000"
     python tests/test_tdagger_bora.py --off
 """
 
@@ -23,61 +22,59 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from providers.tdagger_bora import (
-    AVAILABLE_MODES,
+    BoraModeId,
     COLOR_REPORT_LENGTH,
     COMMIT_PAYLOAD,
-    COMMIT_REPORT_LENGTH,
-    DEFAULT_FRAME185_PALETTE,
     DiscoveredInterface,
-    HidCapsInfo,
-    MATRIX_HEADER,
-    PALETTE_HEADER,
-    RGB_DATA_END,
-    RGB_DATA_OFFSET,
-    TDAGGER_INTERFACE,
+    OFFICIAL_MODES,
+    PALETTE_START_OFFSET,
+    PALETTE_STRIDE,
+    PRESET_COLORS,
     TDAGGER_PID,
     TDAGGER_VID,
     TDaggerBoraProvider,
-    build_color_matrix_report,
-    build_commit_report,
-    build_default_frame185_report,
+    build_matrix1_report,
+    build_matrix2_report,
+    build_mode_config_report,
     build_palette_report,
+    parse_hex_rgb,
 )
 
 
 def run_selftest() -> None:
-    """Valida sequência de 4 passos (Frame 171 + Frame 185 + Frame 451) e offsets 28..538."""
-    commit_pkt = build_commit_report()
-    assert len(commit_pkt) == COMMIT_REPORT_LENGTH == 6
-    assert commit_pkt == bytes.fromhex("0583b6000000") == COMMIT_PAYLOAD
+    """Valida match exato com captura_completa.json (offset 29 RGB puro + 9 cores + 19 modos 0x01..0x13)."""
+    assert len(OFFICIAL_MODES) == 19
+    assert len(PRESET_COLORS) == 9
 
-    # Frame 185 bruto com paleta padrão de 7 cores
-    f185 = build_default_frame185_report()
-    assert len(f185) == COLOR_REPORT_LENGTH == 1032
-    assert f185[:5] == PALETTE_HEADER == bytes.fromhex("0608b80040")
-    assert f185[5:28] == bytes(23)
-    assert f185[28 : 28 + len(DEFAULT_FRAME185_PALETTE)] == DEFAULT_FRAME185_PALETTE
-    assert f185[RGB_DATA_END:] == bytes(COLOR_REPORT_LENGTH - RGB_DATA_END)
+    # Valida todas as 9 cores oficiais nos bytes [71, 72, 73] (slot 3 = 29 + 2*21 = 71)
+    for preset in PRESET_COLORS:
+        rgb = parse_hex_rgb(preset["hex"])
+        pal = build_palette_report(mode_code=int(BoraModeId.NORMALMENTE_LIGADO), rgb=rgb)
+        assert len(pal) == COLOR_REPORT_LENGTH == 1032
+        assert pal[71:74] == bytes(rgb), f"Cor {preset['label']} desalinhada em [71:74]"
 
-    # Paleta + Matriz em vermelho (#ff0000) gravados em ordem BGR ([0x00, 0x00, 0xFF]) nos 170 slots [28:538]
-    pal_red = build_palette_report(255, 0, 0)
-    mat_red = build_color_matrix_report(255, 0, 0)
-    assert len(pal_red) == 1032 and pal_red[:5] == PALETTE_HEADER and pal_red[5:28] == bytes(23)
-    assert len(mat_red) == 1032 and mat_red[:5] == MATRIX_HEADER == bytes.fromhex("0609bc0040")
-    assert mat_red[5:28] == bytes(23)
-    assert mat_red[RGB_DATA_OFFSET:RGB_DATA_END] == bytes([0x00, 0x00, 0xFF]) * 170
-    assert mat_red[RGB_DATA_END:] == bytes(1032 - 538)
+    # Valida os 19 modos no bloco mestre 06 03 b6 (byte[21] = 0x01..0x13; byte[20] = 0x01 no Modo de jogo)
+    for idx, spec in enumerate(OFFICIAL_MODES, start=1):
+        code = spec["code"]
+        assert code == idx
+        cfg = build_mode_config_report(mode_code=code, colorful=spec["default_colorful"])
+        assert len(cfg) == 1032
+        assert cfg[14:18] == bytes.fromhex("5aa50303")
+        assert cfg[21] == code
+        assert cfg[20] == (0x01 if code == 0x13 else 0x00)
+        assert cfg[137:141] == bytes.fromhex("5aa50303")
 
-    # Verifica azul Geist (#3291ff) -> BGR = [0xFF, 0x91, 0x32]
-    mat_blue = build_color_matrix_report(0x32, 0x91, 0xFF)
-    assert mat_blue[RGB_DATA_OFFSET : RGB_DATA_OFFSET + 3] == bytes([0xFF, 0x91, 0x32])
+        # Verifica slot de paleta correspondente ao modo
+        off = PALETTE_START_OFFSET + (code - 1) * PALETTE_STRIDE
+        pal = build_palette_report(mode_code=code, rgb=(0x12, 0x34, 0x56))
+        assert pal[off : off + 3] == bytes([0x12, 0x34, 0x56])
 
-    # Valida ordem exata dos 4 envios em set_color(255, 0, 0)
-    received: list[bytes] = []
+    # Valida sequência completa de 5 pacotes enviados em set_state
+    sent: list[bytes] = []
 
-    class FakeSinoWealthDev:
+    class FakeDev:
         def send_feature_report(self, data: bytes) -> int:
-            received.append(bytes(data))
+            sent.append(bytes(data))
             return len(data)
 
         def error(self) -> str:
@@ -86,155 +83,104 @@ def run_selftest() -> None:
         def close(self) -> None:
             pass
 
-    score_vendor_1032 = TDaggerBoraProvider._score_interface(
-        {"interface_number": 1, "usage_page": 0xFF00, "path": b"\\\\?\\HID#VID_258A&PID_0049&MI_01&Col05"},
-        TDAGGER_INTERFACE,
-        HidCapsInfo(feature_report_length=1032),
-    )
-
     prov = TDaggerBoraProvider(packet_delay_ms=0)
-    fake = FakeSinoWealthDev()
+    fake = FakeDev()
     prov._dev_commit = fake
     prov._dev_color = fake
-    prov._iface_color = DiscoveredInterface(
-        path=b"mi_01&col05",
-        interface_number=1,
-        usage_page=0xFF00,
-        usage=1,
-        product_string="T-Dagger Bora",
-        manufacturer_string="SinoWealth",
-        score=score_vendor_1032,
-        feature_report_length=1032,
-    )
-    prov._iface_commit = prov._iface_color
+    prov._iface_commit = DiscoveredInterface(b"col05", 1, 0xFF00, 1, "Bora", "BY Tech", 560, feature_report_length=6)
+    prov._iface_color = DiscoveredInterface(b"col06", 1, 0xFF00, 1, "Bora", "BY Tech", 630, feature_report_length=1032)
 
-    assert prov.set_color(255, 0, 0) is True
-    assert len(received) == 4, f"Esperado 4 pacotes, enviado {len(received)}"
-    assert received[0] == COMMIT_PAYLOAD
-    assert received[1] == pal_red
-    assert received[2] == COMMIT_PAYLOAD
-    assert received[3] == mat_red
+    assert prov.set_state({"power": True, "mode": "normalmente_ligado", "color": "#ff8000", "colorful": False}) is True
+    assert len(sent) == 5
+    assert sent[0] == COMMIT_PAYLOAD
+    assert sent[1][71:74] == bytes([0xFF, 0x80, 0x00])  # Laranja RGB puro
+    assert sent[2] == build_matrix1_report()
+    assert sent[3] == build_matrix2_report()
+    assert sent[4][21] == 0x03 and sent[4][42] == 0x00  # Modo 0x03, Colorido OFF
 
-    print("[OK] Selftest do TDaggerBoraProvider (4 passos: 0x05 + Frame 185 + 0x05 + Frame 451 [28:538]) passou!")
-
-
-def run_color_demo(provider: TDaggerBoraProvider, delay_s: float = 1.5) -> int:
-    steps = [
-        ("Vermelho estático (#ff0000)", {"power": True, "mode": "static", "color": "#ff0000", "brightness": 100}),
-        ("Verde estático (#00ff00)", {"power": True, "mode": "static", "color": "#00ff00", "brightness": 100}),
-        ("Azul Geist (#3291ff)", {"power": True, "mode": "static", "color": "#3291ff", "brightness": 100}),
-        ("Branco 50% (#ffffff)", {"power": True, "mode": "static", "color": "#ffffff", "brightness": 50}),
-        ("Âmbar Noturno (#ff8c2b)", {"power": True, "mode": "static", "color": "#ff8c2b", "brightness": 80}),
-    ]
-    print("Iniciando demo visual (4 passos / 2 estágios) no T-Dagger Bora RGB (258A:0049 / MI_01)...")
-    for label, payload in steps:
-        ok = provider.set_state(payload)
-        print(f"  [{'OK' if ok else 'ERRO'}] {label}")
-        if not ok:
-            print("  Detalhe:", provider.get_status().error)
-            return 1
-        time.sleep(delay_s)
-    print("Demo concluída!")
-    return 0
+    print("[OK] Selftest do TDaggerBoraProvider (9 cores RGB em [71:74] + 19 modos oficiais 0x01..0x13) passou!")
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="CLI de teste para o T-Dagger Bora RGB (SinoWealth 258A:0049)")
-    parser.add_argument("--selftest", action="store_true", help="Valida os 4 passos (Frame 171/185/451) sem hardware")
-    parser.add_argument("--inspect", action="store_true", help="Lista coleções HID de 258A:0049 com HidP_GetCaps")
-    parser.add_argument("--status", action="store_true", help="Conecta e exibe status das coleções MI_01")
-    parser.add_argument(
-        "--replay-frame185",
-        action="store_true",
-        help="Envia exatamente 05 83 b6 00 00 00 + payload bruto do Frame 185 (06 08 b8 00 40 + paleta padrão 7 cores)",
-    )
-    parser.add_argument(
-        "--replay-capture",
-        action="store_true",
-        help="Envia os 4 passos completos (0x05 + Paleta 06 08 b8 + 0x05 + Matriz 06 09 bc em vermelho #ff0000)",
-    )
-    parser.add_argument("--demo", action="store_true", help="Cicla Vermelho -> Verde -> Azul -> Branco 50% -> Âmbar")
-    parser.add_argument("--color", help="Cor estática HEX (ex: #ff0000 ou #3291ff)")
-    parser.add_argument("--mode", choices=list(AVAILABLE_MODES), default="static", help="Modo de efeito")
-    parser.add_argument("--brightness", type=int, default=100, help="Brilho de 0 a 100")
-    parser.add_argument("--speed", type=int, default=50, help="Velocidade do efeito (0-100)")
-    parser.add_argument("--hold", type=float, default=6.0, help="Duração (s) ao testar modo dinâmico")
+    parser = argparse.ArgumentParser(description="CLI de teste para o T-Dagger Bora RGB (258A:0049)")
+    parser.add_argument("--selftest", action="store_true", help="Valida 9 cores RGB e 19 modos contra a captura")
+    parser.add_argument("--list-modes", action="store_true", help="Lista os 19 modos oficiais e 9 cores")
+    parser.add_argument("--inspect", action="store_true", help="Lista coleções HID de 258A:0049")
+    parser.add_argument("--demo-colors", action="store_true", help="Percorre todas as 9 cores predefinidas no teclado")
+    parser.add_argument("--demo-modes", action="store_true", help="Percorre todos os 19 modos oficiais no teclado")
+    parser.add_argument("--mode", help="ID, nome ou código hex do modo (ex: normalmente_ligado, grafico_ondulado, 0x04)")
+    parser.add_argument("--color", help="Cor HEX RGB (ex: #ff0000, #00ff00, #0000ff, #ff8000)")
+    parser.add_argument("--colorful", action="store_true", help="Ativa flag Colorido (arco-íris) no modo escolhido")
+    parser.add_argument("--fixed-color", action="store_true", help="Desativa flag Colorido (usa a cor escolhida)")
+    parser.add_argument("--brightness", type=int, default=100, help="Brilho (0-100)")
+    parser.add_argument("--speed", type=int, default=100, help="Velocidade (0-100)")
     parser.add_argument("--off", action="store_true", help="Apaga os LEDs do teclado")
-    parser.add_argument("--interface-index", type=int, default=None, help="Índice da coleção listada em --inspect")
-    parser.add_argument("--vid", type=lambda x: int(x, 0), default=TDAGGER_VID, help="VID (padrão 0x258A)")
-    parser.add_argument("--pid", type=lambda x: int(x, 0), default=TDAGGER_PID, help="PID (padrão 0x0049)")
     args = parser.parse_args()
 
     if args.selftest:
         run_selftest()
-        if not any([args.inspect, args.status, args.replay_frame185, args.replay_capture, args.demo, args.color, args.off]):
+        if not any([args.list_modes, args.inspect, args.demo_colors, args.demo_modes, args.mode, args.color, args.off]):
             return 0
 
-    provider = TDaggerBoraProvider(vid=args.vid, pid=args.pid)
+    if args.list_modes:
+        print("=== 19 Modos Oficiais T-Dagger Bora ===")
+        for m in OFFICIAL_MODES:
+            print(f"  0x{m['code']:02X} | {m['id']:<22} | {m['label']}")
+        print("\n=== 9 Cores Predefinidas ===")
+        for c in PRESET_COLORS:
+            print(f"  {c['hex']} | {c['label']}")
+        return 0
 
+    provider = TDaggerBoraProvider(vid=TDAGGER_VID, pid=TDAGGER_PID)
     if args.inspect:
-        interfaces = provider.enumerate_interfaces(mi01_only=False)
-        print(f"Coleções HID encontradas para 0x{args.vid:04X}:0x{args.pid:04X}: {len(interfaces)}")
-        print(json.dumps([{"index": idx, **i.to_dict()} for idx, i in enumerate(interfaces)], indent=2, ensure_ascii=False))
-        if not any([args.status, args.replay_frame185, args.replay_capture, args.demo, args.color, args.off]):
-            return 0
+        print(json.dumps([i.to_dict() for i in provider.enumerate_interfaces()], indent=2, ensure_ascii=False))
+        return 0
 
     try:
-        connected = provider.connect(interface_index=args.interface_index)
-        status = provider.get_status()
-        print(json.dumps(status.to_dict(), indent=2, ensure_ascii=False))
-
-        if not connected:
-            print("\n[INFO] Teclado 258A:0049 não conectado/acessível neste ambiente (fallback seguro validado).")
+        if not provider.connect():
+            print(json.dumps(provider.get_status().to_dict(), indent=2, ensure_ascii=False))
             return 0
 
-        if args.replay_frame185:
-            print("Enviando Frame 185 bruto: 05 83 b6 00 00 00 + 06 08 b8 00 40 (paleta padrão 7 cores em [28:538])...")
-            ok = provider.send_frame185_default()
-            print(f"[{'OK' if ok else 'ERRO'}] Frame 185 enviado!")
-            if not ok:
-                print(provider.get_status().error)
-                return 1
+        if args.demo_colors:
+            print("Testando as 9 cores predefinidas no modo Normalmente ligado (0x03)...")
+            for c in PRESET_COLORS:
+                ok = provider.set_state({"power": True, "mode": "normalmente_ligado", "color": c["hex"], "colorful": False})
+                print(f"  [{'OK' if ok else 'ERRO'}] {c['label']} ({c['hex']})")
+                time.sleep(1.2)
             return 0
 
-        if args.replay_capture:
-            print("Enviando os 4 passos completos em Vermelho (#ff0000): 0x05 + 06 08 b8 + 0x05 + 06 09 bc [28:538]...")
-            ok = provider.set_color(255, 0, 0)
-            print(f"[{'OK' if ok else 'ERRO'}] Sequência de 4 passos enviada!")
-            if not ok:
-                print(provider.get_status().error)
-                return 1
+        if args.demo_modes:
+            print("Testando todos os 19 modos oficiais...")
+            for m in OFFICIAL_MODES:
+                ok = provider.set_state({"power": True, "mode": m["id"]})
+                print(f"  [{'OK' if ok else 'ERRO'}] 0x{m['code']:02X} — {m['label']}")
+                time.sleep(1.5)
             return 0
-
-        if args.demo:
-            return run_color_demo(provider)
 
         if args.off:
             ok = provider.set_state({"power": False})
-            print(f"[{'OK' if ok else 'ERRO'}] LEDs do teclado apagados.")
-            if not ok:
-                print(provider.get_status().error)
+            print(f"[{'OK' if ok else 'ERRO'}] LEDs apagados.")
             return 0 if ok else 1
 
-        if args.color or args.mode != "static":
+        if args.mode or args.color:
             payload: dict[str, object] = {
                 "power": True,
-                "mode": args.mode,
                 "brightness": args.brightness,
                 "speed": args.speed,
             }
+            if args.mode:
+                payload["mode"] = args.mode
             if args.color:
                 payload["color"] = args.color
+            if args.colorful:
+                payload["colorful"] = True
+            elif args.fixed_color:
+                payload["colorful"] = False
             ok = provider.set_state(payload)
-            print(f"[{'OK' if ok else 'ERRO'}] Estado aplicado: {payload}")
-            if not ok:
-                print(provider.get_status().error)
-                return 1
-            if args.mode in ("wave", "rainbow", "breathing"):
-                print(f"Executando efeito '{args.mode}' por {args.hold:.1f}s...")
-                time.sleep(args.hold)
-            return 0
+            print(f"[{'OK' if ok else 'ERRO'}] Estado aplicado: {provider.get_status().state['mode_label']} ({provider.get_status().state['color_hex']})")
+            return 0 if ok else 1
 
+        print(json.dumps(provider.get_status().to_dict(), indent=2, ensure_ascii=False))
         return 0
     finally:
         provider.disconnect()

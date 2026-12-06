@@ -12,11 +12,11 @@ Aplicação desktop nativa para **Windows** (Dark Mode estilo Geist) que central
   - **Descoberta automática de IP na LAN** (UDP scan por `device_id` e `mac`), evitando quebra quando o roteador muda o IP via DHCP.
   - Controle de Power, **Modo Branco** (brilho `10–1000` e temperatura quente ↔ fria), **Modo Cor RGB**, **Cenas Nativas Tuya (`Slide`, `Oceano`, `Pôr do Sol`, `Neon`)** e **Slide por software**.
 - **Teclado T-Dagger Bora RGB (`VID 0x258A`, `PID 0x0049`):**
-  - Driver HID nativo SinoWealth na interface `MI_01` (Feature Reports `0x05` 6B + `0x06` 1032B em dois estágios, ordem de canais **BGR**).
-  - Controle de cor estática, brilho, ligar/desligar e efeitos contínuos (*Respiração*, *Wave / Arco-íris*).
+  - Driver HID nativo SinoWealth na interface `MI_01` (`Col05` 6B + `Col06` 1032B, protocolo oficial de 5 pacotes, paleta **RGB padrão** no offset 29).
+  - Suporte completo às **9 cores predefinidas**, seletor RGB livre, toggle **Colorido (Arco-íris)**, brilho, velocidade e todos os **19 modos oficiais** (*O caminho da luz* até *Modo de jogo*).
 - **Sony DualSense / DualSense Edge (Bluetooth e USB):**
   - Comunicação Win32 HID **não exclusiva** (`FILE_SHARE_READ | FILE_SHARE_WRITE`), sem conflitar com Windows, Steam Input ou jogos.
-  - Presets de gatilhos adaptáveis (*Rígido*, *Tiro/Arma*, *Tiro Pesado*, *Metralhadora*, *Corrida*, *Arco*), personalização L2/R2 com visualizador de zonas de resistência, controle da **Lightbar** e leitura de bateria.
+  - Presets de gatilhos adaptáveis (*Rígido*, *Tiro/Arma*, *Tiro Pesado*, *Metralhadora*, *Corrida*, *Arco*), personalização L2/R2 com visualizador de zonas de resistência, controle da **Lightbar**, leitura de bateria e botão **Desligar Controle** via Bluetooth (`IOCTL_BTH_DISCONNECT_DEVICE`).
 - **Periféricos RGB Universal (OpenRGB SDK + Contingência HID):**
   - Conecta automaticamente ao servidor local OpenRGB (`127.0.0.1:6742`) com fallback totalmente seguro se o OpenRGB estiver fechado.
 - **Integração Nativa Windows:**

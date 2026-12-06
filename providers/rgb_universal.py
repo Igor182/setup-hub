@@ -1,13 +1,14 @@
 """Provider Universal de Periféricos RGB (OpenRGB SDK + Contingência HID).
 
-Abordagem Principal:
-- Conecta-se ao SDK local do OpenRGB (127.0.0.1:6742 por padrão) via `openrgb-python`,
-  reconhecendo automaticamente teclados, mouses, mousepads e demais componentes.
-- Fallback totalmente seguro caso o servidor OpenRGB não esteja em execução.
-
-Abordagem de Contingência (HID):
-- Suporta dispositivos genéricos mapeados em `config/devices.json` (`rgb_universal.hid_fallbacks`)
-  utilizando `hidapi` (`hid`) para envio de pacotes de cor/desligamento.
+Recursos:
+- Consulta dinamicamente `device.modes` via `openrgb-python` ao conectar em `127.0.0.1:6742`,
+  expondo o nome real de cada modo, índice (`id`), flags (`has_speed`, `has_brightness`,
+  `has_direction`, `has_color`, `has_random_color`, `color_mode`) e limites exatos
+  (`speed_min`..`speed_max`, `brightness_min`..`brightness_max`).
+- Atualiza `mode.colors` e `device.colors` antes/junto de `device.set_mode(...)`, garantindo
+  aplicação imediata de cor em modos como *Breathing*, *Full Lighted*, *Reactive*, *Flash*, etc.
+- Fallback totalmente seguro caso o servidor OpenRGB não esteja aberto, além de suporte
+  a contingência HID via `hidapi`.
 """
 
 from __future__ import annotations
@@ -24,9 +25,11 @@ from dotenv import load_dotenv
 
 try:
     from openrgb import OpenRGBClient
-    from openrgb.utils import RGBColor
+    from openrgb.utils import ModeColors, ModeFlags, RGBColor
 except ImportError:  # pragma: no cover
     OpenRGBClient = None
+    ModeColors = None
+    ModeFlags = None
     RGBColor = None
 
 try:
@@ -40,14 +43,25 @@ DEFAULT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DEVICES_FILE = DEFAULT_ROOT / "config" / "devices.json"
 DEFAULT_ENV_FILE = DEFAULT_ROOT / ".env"
 
-# Sinônimos comuns de modos entre diferentes fabricantes no OpenRGB
+# Bitmasks oficiais do OpenRGB (espelham openrgb.utils.ModeFlags)
+FLAG_HAS_SPEED = 1
+FLAG_HAS_DIRECTION_LR = 2
+FLAG_HAS_DIRECTION_UD = 4
+FLAG_HAS_DIRECTION_HV = 8
+FLAG_HAS_BRIGHTNESS = 16
+FLAG_HAS_PER_LED_COLOR = 32
+FLAG_HAS_MODE_SPECIFIC_COLOR = 64
+FLAG_HAS_RANDOM_COLOR = 128
+
+# Sinônimos comuns entre diferentes fabricantes no OpenRGB (inclui Redragon M808 Storm)
 EFFECT_ALIASES: dict[str, tuple[str, ...]] = {
-    "static": ("static", "direct", "custom", "solid"),
+    "static": ("full lighted", "static", "direct", "custom", "solid"),
     "breathing": ("breathing", "breathe", "pulse", "fade"),
-    "wave": ("rainbow wave", "wave", "rainbow", "color wave"),
+    "wave": ("wave", "rainbow wave", "color wave", "rainbow"),
     "rainbow": ("rainbow", "rainbow wave", "spectrum cycle", "spectrum"),
-    "spectrum": ("spectrum cycle", "spectrum", "color cycle", "rainbow"),
-    "reactive": ("reactive", "interactive", "ripple", "keypress"),
+    "spectrum": ("spectrum cycle", "spectrum", "rainbow", "color cycle"),
+    "reactive": ("reactive", "go without trace", "interactive", "ripple", "keypress"),
+    "flash": ("flash", "strobe", "blink"),
     "off": ("off", "none"),
 }
 
@@ -83,18 +97,120 @@ def scale_rgb(rgb: tuple[int, int, int], brightness_pct: int) -> tuple[int, int,
     )
 
 
-def match_openrgb_mode(available_modes: list[Any], requested_effect: str) -> Any | None:
-    """Encontra o modo OpenRGB mais compatível para o efeito solicitado."""
-    target = requested_effect.strip().lower()
-    candidates = EFFECT_ALIASES.get(target, (target,))
+def _rgb_obj_to_hex(color_obj: Any) -> str:
+    r = int(getattr(color_obj, "red", 0))
+    g = int(getattr(color_obj, "green", 0))
+    b = int(getattr(color_obj, "blue", 0))
+    return f"#{r:02x}{g:02x}{b:02x}"
 
-    # 1) Match exato (case-insensitive)
+
+def _flags_int(flags: Any) -> int:
+    if flags is None:
+        return 0
+    if hasattr(flags, "value"):
+        return int(flags.value)
+    return int(flags)
+
+
+def _color_mode_name(cm: Any) -> str:
+    if cm is None:
+        return "NONE"
+    if hasattr(cm, "name"):
+        return str(cm.name)
+    return str(cm)
+
+
+def serialize_openrgb_mode(mode: Any, fallback_id: int) -> dict[str, Any]:
+    """Serializa um objeto `ModeData` do `openrgb-python` com flags, limites e cores atuais."""
+    flags = _flags_int(getattr(mode, "flags", 0))
+    has_speed = bool(flags & FLAG_HAS_SPEED)
+    has_brightness = bool(flags & FLAG_HAS_BRIGHTNESS)
+    has_direction = bool(flags & (FLAG_HAS_DIRECTION_LR | FLAG_HAS_DIRECTION_UD | FLAG_HAS_DIRECTION_HV))
+    has_per_led = bool(flags & FLAG_HAS_PER_LED_COLOR)
+    has_mode_specific = bool(flags & FLAG_HAS_MODE_SPECIFIC_COLOR)
+    has_random = bool(flags & FLAG_HAS_RANDOM_COLOR)
+
+    raw_colors = getattr(mode, "colors", None) or []
+    mode_id = getattr(mode, "id", None)
+    return {
+        "id": int(mode_id) if mode_id is not None else fallback_id,
+        "name": str(getattr(mode, "name", f"Mode {fallback_id}")),
+        "has_speed": has_speed,
+        "has_brightness": has_brightness,
+        "has_direction": has_direction,
+        "has_per_led_color": has_per_led,
+        "has_mode_specific_color": has_mode_specific,
+        "has_random_color": has_random,
+        "has_color": has_per_led or has_mode_specific,
+        "color_mode": _color_mode_name(getattr(mode, "color_mode", None)),
+        "speed_min": getattr(mode, "speed_min", None),
+        "speed_max": getattr(mode, "speed_max", None),
+        "speed": getattr(mode, "speed", None),
+        "brightness_min": getattr(mode, "brightness_min", None),
+        "brightness_max": getattr(mode, "brightness_max", None),
+        "brightness": getattr(mode, "brightness", None),
+        "colors_min": getattr(mode, "colors_min", None),
+        "colors_max": getattr(mode, "colors_max", None),
+        "colors": [_rgb_obj_to_hex(c) for c in raw_colors],
+    }
+
+
+def clamp_to_mode_bounds(raw_value: int, bound_min: int | None, bound_max: int | None) -> int:
+    """Clampa um valor inteiro respeitando faixas normais (0..4) e invertidas (5..0)."""
+    if bound_min is None or bound_max is None:
+        return int(raw_value)
+    lo = min(int(bound_min), int(bound_max))
+    hi = max(int(bound_min), int(bound_max))
+    return int(_clamp(raw_value, lo, hi))
+
+
+def pct_to_mode_bounds(pct: int, bound_min: int | None, bound_max: int | None) -> int | None:
+    """Mapeia 0..100% para `[bound_min..bound_max]` preservando a direção (normal ou invertida)."""
+    if bound_min is None or bound_max is None:
+        return None
+    b_min = int(bound_min)
+    b_max = int(bound_max)
+    if b_min == b_max:
+        return b_min
+    ratio = _clamp(pct, 0, 100) / 100.0
+    return int(round(b_min + (b_max - b_min) * ratio))
+
+
+def match_openrgb_mode(
+    available_modes: list[Any],
+    requested_effect: str | int | None,
+    *,
+    mode_id: int | None = None,
+) -> Any | None:
+    """Encontra o modo OpenRGB por `mode_id`, nome exato ou alias compatível."""
+    if mode_id is not None:
+        for idx, mode in enumerate(available_modes):
+            mid = getattr(mode, "id", idx)
+            if mid == mode_id or idx == mode_id:
+                return mode
+
+    if requested_effect is None:
+        return None
+    if isinstance(requested_effect, int):
+        return match_openrgb_mode(available_modes, None, mode_id=requested_effect)
+
+    target = str(requested_effect).strip().lower()
+    if not target:
+        return None
+
+    # 1) Match exato pelo nome real do modo no dispositivo (ex.: "Full Lighted", "Go Without Trace")
+    for mode in available_modes:
+        if str(getattr(mode, "name", "")).strip().lower() == target:
+            return mode
+
+    # 2) Match exato por aliases conhecidos
+    candidates = EFFECT_ALIASES.get(target, (target,))
     for alias in candidates:
         for mode in available_modes:
             if str(getattr(mode, "name", "")).strip().lower() == alias:
                 return mode
 
-    # 2) Match por substring
+    # 3) Match por substring
     for alias in candidates:
         for mode in available_modes:
             if alias in str(getattr(mode, "name", "")).strip().lower():
@@ -174,7 +290,6 @@ def load_rgb_config(
 
 
 def _is_tcp_port_open(host: str, port: int, timeout: float = 0.8) -> bool:
-    """Pré-checagem rápida de porta TCP para evitar travamentos longos do SDK."""
     try:
         with socket.create_connection((host, port), timeout=timeout):
             return True
@@ -205,9 +320,11 @@ class RGBUniversalProvider(BaseProvider):
         self._state: dict[str, Any] = {
             "power": True,
             "mode": "static",
+            "mode_id": None,
             "color_hex": "#3291ff",
-            "brightness": 100,  # 0..100
-            "speed": 50,  # 0..100
+            "brightness": 100,  # 0..100 (usado como fallback/cenas)
+            "speed": 50,        # 0..100 (usado como fallback/cenas)
+            "random_color": False,
         }
 
     def connect(self) -> bool:
@@ -285,7 +402,6 @@ class RGBUniversalProvider(BaseProvider):
 
     @staticmethod
     def list_hid_devices(limit: int = 30) -> list[dict[str, Any]]:
-        """Utilitário para listar dispositivos HID conectados (útil para mapear contingência JSON)."""
         if hid is None:
             return []
         seen: set[tuple[int, int, int, int]] = set()
@@ -321,19 +437,30 @@ class RGBUniversalProvider(BaseProvider):
         try:
             self._client.update()
             for idx, dev in enumerate(self._client.devices):
-                active_mode = ""
-                try:
-                    active_mode = dev.modes[dev.active_mode].name
-                except Exception:
-                    pass
+                modes_raw = list(getattr(dev, "modes", []))
+                modes_meta = [serialize_openrgb_mode(m, i) for i, m in enumerate(modes_raw)]
+                active_idx = int(getattr(dev, "active_mode", 0))
+                active_meta = modes_meta[active_idx] if 0 <= active_idx < len(modes_meta) else None
+
+                # Determina cor atual exibida no dispositivo (mode.colors ou device.colors)
+                current_hex = self._state["color_hex"]
+                if active_meta and active_meta.get("colors"):
+                    current_hex = active_meta["colors"][0]
+                elif getattr(dev, "colors", None):
+                    current_hex = _rgb_obj_to_hex(dev.colors[0])
+
                 devices_out.append(
                     {
                         "index": idx,
                         "name": dev.name,
                         "type": str(getattr(dev.type, "name", dev.type)),
                         "leds": len(getattr(dev, "leds", [])),
-                        "active_mode": active_mode,
-                        "modes": [m.name for m in getattr(dev, "modes", [])],
+                        "active_mode_id": active_meta["id"] if active_meta else active_idx,
+                        "active_mode": active_meta["name"] if active_meta else "",
+                        "active_mode_meta": active_meta,
+                        "color_hex": current_hex,
+                        "modes": [m["name"] for m in modes_meta],
+                        "modes_meta": modes_meta,
                         "source": "openrgb",
                     }
                 )
@@ -368,6 +495,10 @@ class RGBUniversalProvider(BaseProvider):
             else:
                 conn_type = "disconnected"
 
+            primary = openrgb_devices[0] if openrgb_devices else None
+            primary_mode = primary["active_mode"] if primary else self._state["mode"]
+            primary_mode_id = primary["active_mode_id"] if primary else self._state["mode_id"]
+
             return ProviderStatus(
                 provider_id=self.provider_id,
                 name=self.display_name,
@@ -375,6 +506,9 @@ class RGBUniversalProvider(BaseProvider):
                 connection_type=conn_type,
                 state={
                     **self._state,
+                    "mode": primary_mode,
+                    "mode_id": primary_mode_id,
+                    "power": False if str(primary_mode).strip().lower() == "off" else self._state["power"],
                     "openrgb_endpoint": f"{self._config.openrgb_host}:{self._config.openrgb_port}",
                     "devices": all_devices,
                     "device_count": len(all_devices),
@@ -384,55 +518,75 @@ class RGBUniversalProvider(BaseProvider):
             )
 
     def set_state(self, payload: dict[str, Any]) -> bool:
-        """Aplica estado RGB em todos os periféricos (ou em um `device_index` específico).
+        """Aplica modo real (por `mode_id` ou `mode`), cor RGB, brilho e velocidade exatos no OpenRGB.
 
-        Exemplos de payload:
+        Exemplos:
             {"power": False}
-            {"power": True, "mode": "static", "color": "#3291ff", "brightness": 80}
-            {"power": True, "mode": "wave", "speed": 70, "brightness": 100}
-            {"power": True, "mode": "breathing", "color": "#ff8800", "speed": 40, "device_index": 0}
+            {"device_index": 0, "mode_id": 0, "color": "#ff0000", "brightness_raw": 4, "speed_raw": 2}
+            {"mode": "Full Lighted", "color": "#3291ff"}
+            {"mode": "Breathing", "color": "#00ff88", "speed_raw": 3, "brightness_raw": 4}
+            {"power": True, "mode": "wave", "speed": 70, "brightness": 100}  # compatível com Cenas
         """
         with self._lock:
             if not self._openrgb_connected and not self._hid_devices:
                 if not self.connect():
                     return False
 
-            power = payload.get("power", self._state["power"])
-            mode_name = str(payload.get("mode", self._state["mode"])).strip().lower()
-            brightness = int(_clamp(payload.get("brightness", self._state["brightness"]), 0, 100))
-            speed = int(_clamp(payload.get("speed", self._state["speed"]), 0, 100))
+            power = bool(payload.get("power", self._state["power"]))
+            requested_mode = payload.get("mode")
+            requested_mode_id = payload.get("mode_id")
+            if isinstance(requested_mode, str) and requested_mode.strip().lower() == "off":
+                power = False
 
             rgb = parse_rgb(payload.get("color", self._state["color_hex"]))
             color_hex = "#{:02x}{:02x}{:02x}".format(*rgb)
+
+            brightness_pct = int(_clamp(payload.get("brightness", self._state["brightness"]), 0, 100))
+            speed_pct = int(_clamp(payload.get("speed", self._state["speed"]), 0, 100))
+            brightness_raw = payload.get("brightness_raw")
+            speed_raw = payload.get("speed_raw")
+            random_color = payload.get("random_color")
+            color_changed = "color" in payload
 
             device_index = payload.get("device_index")
             any_ok = False
 
             if self._openrgb_connected and self._client is not None:
-                any_ok = self._apply_openrgb(
-                    power=bool(power),
-                    mode_name=mode_name,
-                    rgb=rgb,
-                    brightness=brightness,
-                    speed=speed,
-                    device_index=device_index,
-                ) or any_ok
+                any_ok = (
+                    self._apply_openrgb(
+                        power=power,
+                        requested_mode=requested_mode,
+                        requested_mode_id=int(requested_mode_id) if requested_mode_id is not None else None,
+                        rgb=rgb,
+                        brightness_pct=brightness_pct,
+                        speed_pct=speed_pct,
+                        brightness_raw=int(brightness_raw) if brightness_raw is not None else None,
+                        speed_raw=int(speed_raw) if speed_raw is not None else None,
+                        has_brightness_param=("brightness" in payload or brightness_raw is not None),
+                        has_speed_param=("speed" in payload or speed_raw is not None),
+                        color_changed=color_changed,
+                        random_color=bool(random_color) if random_color is not None else None,
+                        device_index=int(device_index) if device_index is not None else None,
+                    )
+                    or any_ok
+                )
 
             if self._hid_devices:
-                any_ok = self._apply_hid_fallbacks(
-                    power=bool(power),
-                    rgb=rgb,
-                    brightness=brightness,
-                ) or any_ok
+                any_ok = (
+                    self._apply_hid_fallbacks(power=power, rgb=rgb, brightness=brightness_pct)
+                    or any_ok
+                )
 
             if any_ok or (self._openrgb_connected and len(getattr(self._client, "devices", [])) == 0):
                 self._state.update(
                     {
-                        "power": bool(power),
-                        "mode": "off" if not power else mode_name,
+                        "power": power,
+                        "mode": "Off" if not power else (str(requested_mode) if requested_mode is not None else self._state["mode"]),
+                        "mode_id": int(requested_mode_id) if requested_mode_id is not None else self._state["mode_id"],
                         "color_hex": color_hex,
-                        "brightness": brightness,
-                        "speed": speed,
+                        "brightness": brightness_pct,
+                        "speed": speed_pct,
+                        "random_color": bool(random_color) if random_color is not None else self._state["random_color"],
                     }
                 )
             return any_ok
@@ -441,10 +595,17 @@ class RGBUniversalProvider(BaseProvider):
         self,
         *,
         power: bool,
-        mode_name: str,
+        requested_mode: str | int | None,
+        requested_mode_id: int | None,
         rgb: tuple[int, int, int],
-        brightness: int,
-        speed: int,
+        brightness_pct: int,
+        speed_pct: int,
+        brightness_raw: int | None,
+        speed_raw: int | None,
+        has_brightness_param: bool,
+        has_speed_param: bool,
+        color_changed: bool,
+        random_color: bool | None,
         device_index: int | None,
     ) -> bool:
         assert self._client is not None and RGBColor is not None
@@ -456,15 +617,15 @@ class RGBUniversalProvider(BaseProvider):
 
             targets = devices
             if device_index is not None:
-                idx = int(device_index)
-                if idx < 0 or idx >= len(devices):
-                    raise ValueError(f"Índice de dispositivo RGB inválido: {idx}")
-                targets = [devices[idx]]
+                if device_index < 0 or device_index >= len(devices):
+                    raise ValueError(f"Índice de dispositivo RGB inválido: {device_index}")
+                targets = [devices[device_index]]
 
             applied_any = False
             for dev in targets:
-                if not power or mode_name == "off":
-                    off_mode = match_openrgb_mode(dev.modes, "off")
+                modes = list(getattr(dev, "modes", []))
+                if not power:
+                    off_mode = match_openrgb_mode(modes, "off")
                     if off_mode is not None:
                         dev.set_mode(off_mode)
                     else:
@@ -472,27 +633,89 @@ class RGBUniversalProvider(BaseProvider):
                     applied_any = True
                     continue
 
-                matched_mode = match_openrgb_mode(dev.modes, mode_name)
+                # Resolve modo alvo: explícito (mode_id / mode) ou o modo atualmente ativo no dispositivo
+                if requested_mode_id is not None or requested_mode is not None:
+                    matched_mode = match_openrgb_mode(modes, requested_mode, mode_id=requested_mode_id)
+                else:
+                    active_idx = int(getattr(dev, "active_mode", 0))
+                    matched_mode = modes[active_idx] if 0 <= active_idx < len(modes) else None
+
+                if matched_mode is None:
+                    # Se o modo pedido não existir, mantém o ativo e aplica cor se possível
+                    active_idx = int(getattr(dev, "active_mode", 0))
+                    matched_mode = modes[active_idx] if 0 <= active_idx < len(modes) else None
+
                 if matched_mode is not None:
-                    try:
-                        # Ajusta velocidade se o modo suportar speed_min / speed_max
+                    flags = _flags_int(getattr(matched_mode, "flags", 0))
+                    has_speed = bool(flags & FLAG_HAS_SPEED)
+                    has_brightness = bool(flags & FLAG_HAS_BRIGHTNESS)
+                    has_per_led = bool(flags & FLAG_HAS_PER_LED_COLOR)
+                    has_mode_specific = bool(flags & FLAG_HAS_MODE_SPECIFIC_COLOR)
+                    has_random = bool(flags & FLAG_HAS_RANDOM_COLOR)
+
+                    # 1) Velocidade na faixa exata do driver OpenRGB
+                    if has_speed and has_speed_param:
                         s_min = getattr(matched_mode, "speed_min", None)
                         s_max = getattr(matched_mode, "speed_max", None)
-                        if s_min is not None and s_max is not None and s_max > s_min:
-                            matched_mode.speed = int(round(s_min + (s_max - s_min) * (speed / 100.0)))
+                        if speed_raw is not None:
+                            matched_mode.speed = clamp_to_mode_bounds(speed_raw, s_min, s_max)
+                        else:
+                            mapped_s = pct_to_mode_bounds(speed_pct, s_min, s_max)
+                            if mapped_s is not None:
+                                matched_mode.speed = mapped_s
 
-                        # Ajusta brilho nativo do modo quando disponível
+                    # 2) Brilho na faixa exata do driver OpenRGB
+                    if has_brightness and has_brightness_param:
                         b_min = getattr(matched_mode, "brightness_min", None)
                         b_max = getattr(matched_mode, "brightness_max", None)
-                        if b_min is not None and b_max is not None and b_max > b_min:
-                            matched_mode.brightness = int(round(b_min + (b_max - b_min) * (brightness / 100.0)))
-                    except Exception:
-                        pass
-                    dev.set_mode(matched_mode)
+                        if brightness_raw is not None:
+                            matched_mode.brightness = clamp_to_mode_bounds(brightness_raw, b_min, b_max)
+                        else:
+                            mapped_b = pct_to_mode_bounds(brightness_pct, b_min, b_max)
+                            if mapped_b is not None:
+                                matched_mode.brightness = mapped_b
 
-                # Para modos com cor configurável (static/breathing/reactive), aplica cor escalada
-                if mode_name in ("static", "breathing", "reactive"):
-                    sr, sg, sb = scale_rgb(rgb, brightness)
+                    # 3) Cor: atualiza tanto mode.colors quanto device.colors ANTES de set_mode(...)
+                    #    Se o dispositivo não tiver brilho nativo no modo, escala RGB por brightness_pct
+                    eff_rgb = rgb if has_brightness else scale_rgb(rgb, brightness_pct)
+                    rgb_obj = RGBColor(eff_rgb[0], eff_rgb[1], eff_rgb[2])
+
+                    if random_color is True and has_random and ModeColors is not None:
+                        matched_mode.color_mode = ModeColors.RANDOM
+                    elif has_mode_specific or has_per_led:
+                        if color_changed or random_color is False:
+                            if has_mode_specific and ModeColors is not None:
+                                matched_mode.color_mode = ModeColors.MODE_SPECIFIC
+                            elif has_per_led and ModeColors is not None:
+                                matched_mode.color_mode = ModeColors.PER_LED
+
+                        # Preenche mode.colors quando o modo usa cor específica (Breathing, Full Lighted, Reactive, etc.)
+                        if has_mode_specific:
+                            cur_colors = list(getattr(matched_mode, "colors", None) or [])
+                            min_colors = int(getattr(matched_mode, "colors_min", 0) or 0)
+                            target_len = max(1, len(cur_colors), min_colors)
+                            matched_mode.colors = [RGBColor(eff_rgb[0], eff_rgb[1], eff_rgb[2]) for _ in range(target_len)]
+
+                        # Atualiza também device.colors em memória antes de aplicar
+                        if getattr(dev, "colors", None):
+                            dev.colors = [RGBColor(eff_rgb[0], eff_rgb[1], eff_rgb[2]) for _ in range(len(dev.colors))]
+
+                    # 4) Envia atualização completa do modo (mode.colors + speed + brightness + color_mode)
+                    try:
+                        dev.set_mode(matched_mode)
+                    except TypeError:
+                        dev.set_mode(matched_mode)
+
+                    # 5) Garante atualização imediata dos LEDs via set_color quando o modo suporta cor
+                    if (has_per_led or has_mode_specific) and (
+                        ModeColors is None or getattr(matched_mode, "color_mode", None) != ModeColors.RANDOM
+                    ):
+                        try:
+                            dev.set_color(rgb_obj)
+                        except Exception:
+                            pass
+                else:
+                    sr, sg, sb = scale_rgb(rgb, brightness_pct)
                     dev.set_color(RGBColor(sr, sg, sb))
 
                 applied_any = True

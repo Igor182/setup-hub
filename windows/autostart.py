@@ -6,13 +6,31 @@ from pathlib import Path
 import sys
 from typing import Any
 
+from core.paths import get_app_dir, is_frozen
+
 RUN_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APP_VALUE_NAME = "SetupHub"
-ROOT_DIR = Path(__file__).resolve().parent.parent
+ROOT_DIR = get_app_dir()
 
 
-def build_autostart_command(*, start_in_tray: bool = True) -> str:
-    """Monta comando de inicialização preferindo `pythonw.exe` para abrir sem janela de console."""
+def find_compiled_exe() -> Path | None:
+    """Retorna o caminho de `SetupHub.exe` se rodando empacotado ou se `dist\\SetupHub.exe` existir."""
+    if is_frozen():
+        return Path(sys.executable).resolve()
+    candidate = ROOT_DIR / "dist" / "SetupHub.exe"
+    if candidate.exists():
+        return candidate.resolve()
+    return None
+
+
+def build_autostart_command(*, start_in_tray: bool = True, prefer_exe: bool = True) -> str:
+    """Monta comando de inicialização priorizando `SetupHub.exe` compilado ou `pythonw.exe`."""
+    flag = " --tray" if start_in_tray else ""
+    if prefer_exe:
+        compiled = find_compiled_exe()
+        if compiled is not None:
+            return f'"{compiled}"{flag}'
+
     exe_path = Path(sys.executable)
     if exe_path.name.lower() == "python.exe":
         pythonw = exe_path.with_name("pythonw.exe")
@@ -20,7 +38,6 @@ def build_autostart_command(*, start_in_tray: bool = True) -> str:
             exe_path = pythonw
 
     main_script = ROOT_DIR / "main.py"
-    flag = " --tray" if start_in_tray else ""
     return f'"{exe_path}" "{main_script}"{flag}'
 
 
@@ -54,7 +71,7 @@ def set_autostart(enabled: bool, *, start_in_tray: bool = True) -> dict[str, Any
             winreg.KEY_SET_VALUE | winreg.KEY_READ,
         ) as key:
             if enabled:
-                cmd = build_autostart_command(start_in_tray=start_in_tray)
+                cmd = build_autostart_command(start_in_tray=start_in_tray, prefer_exe=True)
                 winreg.SetValueEx(key, APP_VALUE_NAME, 0, winreg.REG_SZ, cmd)
                 return {"enabled": True, "command": cmd, "error": None}
 

@@ -114,8 +114,61 @@ export class HubClient {
     return this._json("POST", `/api/scenes/${sceneId}/apply`);
   }
 
+  async updateScene(sceneId, sceneObj) {
+    return this._json("PUT", `/api/scenes/${encodeURIComponent(sceneId)}`, sceneObj);
+  }
+
   async masterOff() {
     return this._json("POST", "/api/master/off");
+  }
+
+  async getDualSenseStatus(controllerId = null, refresh = false) {
+    const qs = new URLSearchParams();
+    if (controllerId && controllerId !== "all") qs.set("controller_id", controllerId);
+    if (refresh) qs.set("refresh", "true");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this._json("GET", `/api/dualsense/status${suffix}`);
+  }
+
+  async disconnectDualSense(controllerId = null) {
+    const body = controllerId && controllerId !== "all" ? { controller_id: controllerId } : {};
+    return this._json("POST", "/api/dualsense/disconnect", body);
+  }
+
+  async setDualSenseTriggers(payload) {
+    return this._json("POST", "/api/dualsense/triggers", payload);
+  }
+
+  async setDualSenseLeds(payload) {
+    return this._json("POST", "/api/dualsense/leds", payload);
+  }
+
+  async setDualSenseLightbar(payload) {
+    return this._json("POST", "/api/dualsense/lightbar", payload);
+  }
+
+  async renameDualSenseController(controllerId, name) {
+    return this._json("POST", `/api/dualsense/controllers/${encodeURIComponent(controllerId)}/rename`, { name });
+  }
+
+  async getGameProfiles() {
+    return this._json("GET", "/api/dualsense/game-profiles");
+  }
+
+  async saveGameProfile(rule) {
+    return this._json("POST", "/api/dualsense/game-profiles", rule);
+  }
+
+  async deleteGameProfile(exe) {
+    return this._json("DELETE", `/api/dualsense/game-profiles/${encodeURIComponent(exe)}`);
+  }
+
+  async setDualSenseAutoMode(enabled) {
+    return this._json("POST", "/api/dualsense/auto-mode", { enabled });
+  }
+
+  async getRunningProcesses() {
+    return this._json("GET", "/api/system/running-processes");
   }
 
   async reloadLamps() {

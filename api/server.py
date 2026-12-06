@@ -11,17 +11,18 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from core.game_monitor import list_running_processes
 from core.hub import SetupHubManager
+from core.paths import get_resource_dir
 from providers.smart_lamp import scan_lan_devices
 from windows.autostart import is_autostart_enabled, set_autostart
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
-UI_DIR = ROOT_DIR / "ui"
+UI_DIR = get_resource_dir() / "ui"
 
 
 class ProviderStateRequest(BaseModel):
@@ -57,6 +58,48 @@ class ConfigUpdateRequest(BaseModel):
 class AutostartRequest(BaseModel):
     enabled: bool
     start_in_tray: bool = True
+
+
+class GameProfileUpsertRequest(BaseModel):
+    exe: str
+    preset: str
+    name: str = ""
+    lightbar: str | None = None
+    controller_id: str = "all"
+    enabled: bool = True
+
+
+class AutoModeRequest(BaseModel):
+    enabled: bool
+
+
+class DualSenseLedsRequest(BaseModel):
+    controller_id: str | None = None
+    lightbar: str | None = None
+    mic_led: int | str | bool | None = None
+    player_led: int | str | bool | None = None
+
+
+class DualSenseTriggersRequest(BaseModel):
+    controller_id: str | None = None
+    preset: str | None = None
+    l2: dict[str, Any] | None = None
+    r2: dict[str, Any] | None = None
+    reset: bool = False
+
+
+class DualSenseLightbarRequest(BaseModel):
+    controller_id: str | None = None
+    lightbar: str | None = None
+    color: str | None = None
+
+
+class DualSenseDisconnectRequest(BaseModel):
+    controller_id: str | None = None
+
+
+class DualSenseRenameRequest(BaseModel):
+    name: str
 
 
 class WebSocketBroadcaster:
@@ -109,6 +152,7 @@ def create_app(
         unsubscribe = manager.subscribe(broadcaster.broadcast_from_thread)
         if auto_connect:
             manager.connect_all(background=True)
+            manager.game_monitor.start()
         try:
             yield
         finally:
@@ -186,25 +230,139 @@ def create_app(
 
     @app.post("/api/scenes")
     def upsert_scene(body: SceneUpsertRequest) -> dict[str, Any]:
-        saved = manager.scene_engine.upsert_scene(body.model_dump())
-        broadcaster.broadcast_from_thread(
-            {"event": "scenes_updated", "data": {"scenes": manager.scene_engine.list_scenes()}}
-        )
-        return saved
+        return manager.upsert_scene(body.model_dump())
+
+    @app.put("/api/scenes/{scene_id}")
+    def update_scene(scene_id: str, body: SceneUpsertRequest) -> dict[str, Any]:
+        data = body.model_dump()
+        data["id"] = scene_id
+        return manager.upsert_scene(data)
 
     @app.delete("/api/scenes/{scene_id}")
     def delete_scene(scene_id: str) -> dict[str, Any]:
-        deleted = manager.scene_engine.delete_scene(scene_id)
+        deleted = manager.delete_scene(scene_id)
         if not deleted:
             raise HTTPException(status_code=404, detail=f"Cena não encontrada: {scene_id}")
-        broadcaster.broadcast_from_thread(
-            {"event": "scenes_updated", "data": {"scenes": manager.scene_engine.list_scenes()}}
-        )
         return {"deleted": True, "scene_id": scene_id}
 
     @app.post("/api/master/off")
     def master_off() -> dict[str, Any]:
         return manager.turn_off_all()
+
+    @app.get("/api/dualsense/status")
+    def get_dualsense_status(controller_id: str | None = None, refresh: bool = False) -> dict[str, Any]:
+        try:
+            return manager.get_dualsense_status(controller_id=controller_id, refresh_hardware=refresh)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/dualsense/triggers")
+    def set_dualsense_triggers(body: DualSenseTriggersRequest) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        if body.controller_id is not None:
+            payload["controller_id"] = body.controller_id
+        if body.reset:
+            payload["reset"] = True
+        if body.preset is not None:
+            payload["preset"] = body.preset
+        if body.l2 is not None:
+            payload["l2"] = body.l2
+        if body.r2 is not None:
+            payload["r2"] = body.r2
+        if not payload or set(payload.keys()) == {"controller_id"}:
+            return manager.get_dualsense_status(controller_id=body.controller_id, refresh_hardware=False)
+        try:
+            return manager.update_provider_state("dualsense", payload, debounce=False)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/dualsense/lightbar")
+    def set_dualsense_lightbar(body: DualSenseLightbarRequest) -> dict[str, Any]:
+        color_hex = body.lightbar or body.color
+        if not color_hex:
+            raise HTTPException(status_code=400, detail="Informe 'lightbar' (ex.: '#3291ff').")
+        payload: dict[str, Any] = {"lightbar": color_hex}
+        if body.controller_id is not None:
+            payload["controller_id"] = body.controller_id
+        try:
+            return manager.update_provider_state("dualsense", payload, debounce=False)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/dualsense/disconnect")
+    def disconnect_dualsense(
+        controller_id: str | None = None,
+        body: DualSenseDisconnectRequest | None = Body(default=None),
+    ) -> dict[str, Any]:
+        target_id = (body.controller_id if body is not None else None) or controller_id
+        return manager.disconnect_dualsense_bluetooth(controller_id=target_id)
+
+    @app.post("/api/dualsense/controllers/{controller_id}/rename")
+    def rename_dualsense_controller(controller_id: str, body: DualSenseRenameRequest) -> dict[str, Any]:
+        try:
+            return manager.rename_dualsense_controller(controller_id, body.name)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/dualsense/leds")
+    def set_dualsense_leds(body: DualSenseLedsRequest) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        if body.controller_id is not None:
+            payload["controller_id"] = body.controller_id
+        if body.lightbar is not None:
+            payload["lightbar"] = body.lightbar
+        if body.mic_led is not None:
+            payload["mic_led"] = body.mic_led
+        if body.player_led is not None:
+            payload["player_led"] = body.player_led
+        if not payload or set(payload.keys()) == {"controller_id"}:
+            return manager.get_dualsense_status(controller_id=body.controller_id, refresh_hardware=False)
+        try:
+            return manager.update_provider_state("dualsense", payload, debounce=False)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/dualsense/game-profiles")
+    def get_dualsense_game_profiles() -> dict[str, Any]:
+        return manager.get_game_profiles()
+
+    @app.post("/api/dualsense/game-profiles")
+    def upsert_dualsense_game_profile(body: GameProfileUpsertRequest) -> dict[str, Any]:
+        try:
+            return manager.upsert_game_profile(
+                exe=body.exe,
+                preset=body.preset,
+                name=body.name,
+                lightbar=body.lightbar,
+                controller_id=body.controller_id,
+                enabled=body.enabled,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/api/dualsense/game-profiles/{exe}")
+    def delete_dualsense_game_profile(exe: str) -> dict[str, Any]:
+        deleted, state = manager.delete_game_profile(exe)
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Perfil de jogo não encontrado: {exe}")
+        return {"deleted": True, "exe": exe, **state}
+
+    @app.post("/api/dualsense/auto-mode")
+    def set_dualsense_auto_mode(body: AutoModeRequest) -> dict[str, Any]:
+        return manager.set_dualsense_auto_mode(body.enabled)
+
+    @app.get("/api/system/running-processes")
+    def get_running_processes() -> dict[str, Any]:
+        procs = list_running_processes(include_system=False)
+        return {"processes": procs, "count": len(procs)}
 
     @app.get("/api/config")
     def get_config() -> dict[str, Any]:

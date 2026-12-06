@@ -106,13 +106,13 @@ def run_phase3_tests() -> None:
             assert res_body["results"]["dualsense"]["applied"] is True
             assert res_body["results"]["rgb_universal"]["applied"] is False
             assert mock_lamp.state["brightness"] == 800 and mock_lamp.state["colour_temp"] == 900
-            assert mock_bora.state["color"] == "#f4f6fa"
+            assert mock_bora.state["color"] == "#ffffff"
 
             # Cena 3: Modo Slide / RGB
             r_slide = client.post("/api/scenes/slide_rgb/apply")
             assert r_slide.status_code == 200
             assert mock_lamp.state["mode"] == "scene" and mock_lamp.state["scene"] == "slide"
-            assert mock_bora.state["mode"] == "wave" and mock_bora.state["rainbow"] is True
+            assert mock_bora.state["mode"] == "grafico_ondulado" and mock_bora.state["colorful"] is True
 
             # Botão Master: Apagar Tudo
             r_off = client.post("/api/master/off")

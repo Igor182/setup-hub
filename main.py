@@ -1,26 +1,75 @@
 """Ponto de entrada desktop do Setup Hub (FastAPI + WebView2/PyWebView + Windows System Tray).
 
 Modos de execução:
-    python main.py          # Abre janela nativa WebView2 + ícone na bandeja do Windows
-    python main.py --tray   # Inicia minimizado na bandeja do Windows (usado pelo Autostart)
-    python main.py --web    # Inicia apenas o servidor web local (http://127.0.0.1:8765)
+    SetupHub.exe / python main.py          # Janela nativa WebView2 + System Tray
+    SetupHub.exe / python main.py --tray   # Inicia minimizado na bandeja do Windows (Autostart)
+    SetupHub.exe / python main.py --web    # Apenas servidor local FastAPI (http://127.0.0.1:8765)
 """
 
 from __future__ import annotations
 
 import argparse
+import ctypes
 import os
 from pathlib import Path
+import sys
 import threading
 import time
 import urllib.request
+
+APP_USER_MODEL_ID = "Igor182.SetupHub.1"
+
+# Define AppUserModelID antes de inicializar qualquer janela/ícone para identidade própria na barra de tarefas
+if sys.platform == "win32":
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except Exception:
+        pass
 
 from dotenv import load_dotenv
 import uvicorn
 
 from api.server import create_app
 from core.hub import SetupHubManager
+from core.paths import get_app_dir, get_resource_dir
 from windows.tray import SystemTrayController
+
+
+def _resolve_icon_path() -> Path | None:
+    res = get_resource_dir()
+    for rel in ("assets/icon.ico", "assets/icon.png"):
+        candidate = res / rel
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def _apply_win32_window_icon(title: str, icon_path: Path | None) -> None:
+    """Aplica explicitamente `assets/icon.ico` na barra de título e barra de tarefas via WM_SETICON."""
+    if sys.platform != "win32" or icon_path is None or icon_path.suffix.lower() != ".ico":
+        return
+    try:
+        user32 = ctypes.windll.user32
+        IMAGE_ICON = 1
+        LR_LOADFROMFILE = 0x0010
+        LR_DEFAULTSIZE = 0x0040
+        WM_SETICON = 0x0080
+        ICON_SMALL = 0
+        ICON_BIG = 1
+
+        hwnd = user32.FindWindowW(None, title)
+        if not hwnd:
+            return
+        hicon_big = user32.LoadImageW(0, str(icon_path), IMAGE_ICON, 48, 48, LR_LOADFROMFILE)
+        hicon_small = user32.LoadImageW(0, str(icon_path), IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
+        if not hicon_big:
+            hicon_big = user32.LoadImageW(0, str(icon_path), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)
+        if hicon_big:
+            user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, hicon_big)
+        if hicon_small:
+            user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, hicon_small)
+    except Exception:
+        pass
 
 
 def _wait_for_server(url: str, timeout_s: float = 8.0) -> bool:
@@ -47,6 +96,7 @@ def _run_desktop(host: str, port: int, *, start_hidden: bool) -> None:
 
     hub = SetupHubManager()
     app = create_app(hub=hub, auto_connect=True)
+    icon_path = _resolve_icon_path()
 
     uv_config = uvicorn.Config(app, host=host, port=port, log_level="warning")
     server = uvicorn.Server(uv_config)
@@ -65,6 +115,7 @@ def _run_desktop(host: str, port: int, *, start_hidden: bool) -> None:
             try:
                 win.show()
                 win.restore()
+                _apply_win32_window_icon("Setup Hub", icon_path)
             except Exception:
                 pass
 
@@ -85,12 +136,15 @@ def _run_desktop(host: str, port: int, *, start_hidden: bool) -> None:
         title="Setup Hub",
         url=base_url,
         width=1160,
-        height=740,
+        height=760,
         min_size=(920, 620),
         background_color="#0a0a0a",
         hidden=start_hidden,
     )
     window_holder["window"] = window
+
+    def _on_shown() -> None:
+        _apply_win32_window_icon("Setup Hub", icon_path)
 
     def _on_closing() -> bool:
         if force_quit["value"]:
@@ -103,10 +157,15 @@ def _run_desktop(host: str, port: int, *, start_hidden: bool) -> None:
         force_quit["value"] = True
         return True
 
+    window.events.shown += _on_shown
     window.events.closing += _on_closing
 
     try:
-        webview.start(gui="edgechromium", debug=False)
+        webview.start(
+            gui="edgechromium",
+            debug=False,
+            icon=str(icon_path) if icon_path is not None else None,
+        )
     finally:
         tray.stop()
         server.should_exit = True
@@ -114,7 +173,7 @@ def _run_desktop(host: str, port: int, *, start_hidden: bool) -> None:
 
 
 def main() -> None:
-    env_file = Path(__file__).resolve().parent / ".env"
+    env_file = get_app_dir() / ".env"
     if env_file.exists():
         load_dotenv(env_file, override=False)
 

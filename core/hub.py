@@ -8,6 +8,7 @@ from typing import Any, Callable
 
 from core.config_manager import ConfigManager
 from core.debouncer import StateDebouncer
+from core.game_monitor import DualSenseGameMonitor
 from providers.base import BaseProvider
 from providers.dualsense_provider import DualSenseProvider
 from providers.rgb_universal import RGBUniversalConfig, RGBUniversalProvider
@@ -44,6 +45,20 @@ class SetupHubManager:
             self.providers = self._build_default_providers(auto_discover_lamp_ip=auto_discover_lamp_ip)
 
         self.scene_engine = SceneEngine(self.config_manager, self.providers)
+        self.game_monitor = DualSenseGameMonitor(
+            self.config_manager,
+            self.providers.get("dualsense"),
+            on_change=self._on_game_monitor_change,
+        )
+
+    def _on_game_monitor_change(self, game_state: dict[str, Any]) -> None:
+        self._emit_event("game_profiles_updated", game_state)
+        if "dualsense" in self.providers:
+            try:
+                st = self.get_provider_status("dualsense", refresh_hardware=False)
+                self._emit_event("provider_updated", st)
+            except Exception:
+                pass
 
     def _build_default_providers(self, *, auto_discover_lamp_ip: bool) -> dict[str, BaseProvider]:
         cfg = self.config_manager.load_devices_config()
@@ -67,6 +82,7 @@ class SetupHubManager:
             ),
             "dualsense": DualSenseProvider(
                 reset_on_disconnect=bool(ds_cfg_raw.get("reset_on_exit", True)),
+                nicknames=dict(ds_cfg_raw.get("nicknames") or {}),
             ),
         }
 
@@ -164,6 +180,7 @@ class SetupHubManager:
             "providers": providers_status,
             "scenes": self.scene_engine.list_scenes(),
             "active_scene_id": self.scene_engine.active_scene_id,
+            "game_profiles": self.game_monitor.get_state_dict(),
             "config": self.config_manager.get_public_devices_config(),
         }
 
@@ -180,8 +197,13 @@ class SetupHubManager:
         if provider is None:
             raise KeyError(f"Provider não encontrado: {provider_id!r}")
 
-        # Chave de debounce separada por lâmpada individual para não sobrescrever comandos de lâmpadas distintas
-        target_suffix = payload.get("device_id") or payload.get("lamp") or ""
+        # Chave de debounce separada por lâmpada ou controle DualSense individual
+        target_suffix = (
+            payload.get("device_id")
+            or payload.get("lamp")
+            or payload.get("controller_id")
+            or ""
+        )
         debounce_key = f"{provider_id}:{target_suffix}" if target_suffix else provider_id
         effective_delay = delay_ms if delay_ms is not None else PROVIDER_DEBOUNCE_MS.get(provider_id, 90)
 
@@ -242,7 +264,104 @@ class SetupHubManager:
             return status
         return {}
 
+    def get_dualsense_status(
+        self,
+        *,
+        controller_id: str | None = None,
+        refresh_hardware: bool = False,
+    ) -> dict[str, Any]:
+        provider = self.providers.get("dualsense")
+        if provider is None:
+            raise KeyError("Provider DualSense não registrado.")
+        if isinstance(provider, DualSenseProvider):
+            return provider.get_status(controller_id=controller_id, refresh_hardware=refresh_hardware).to_dict()
+        return provider.get_status().to_dict()
+
+    def rename_dualsense_controller(self, controller_id: str, name: str) -> dict[str, Any]:
+        provider = self.providers.get("dualsense")
+        if provider is None or not isinstance(provider, DualSenseProvider):
+            raise KeyError("Provider DualSense não registrado.")
+        updated = provider.rename_controller(controller_id, name)
+        cfg = self.config_manager.load_devices_config()
+        ds_cfg = dict(cfg.get("dualsense") or {})
+        nicknames = dict(ds_cfg.get("nicknames") or {})
+        nicknames[updated["controller_id"]] = updated["name"]
+        self.config_manager.save_devices_config({"dualsense": {"nicknames": nicknames}})
+        status = self.get_provider_status("dualsense", refresh_hardware=False)
+        self._emit_event("provider_updated", status)
+        return {"controller": updated, "status": status}
+
+    def disconnect_dualsense_bluetooth(self, *, controller_id: str | None = None) -> dict[str, Any]:
+        provider = self.providers.get("dualsense")
+        if provider is None:
+            return {"disconnected": False, "devices": [], "error": "Provider DualSense não registrado."}
+        if hasattr(provider, "power_off_bluetooth"):
+            try:
+                result = provider.power_off_bluetooth(controller_id=controller_id)
+            except TypeError:
+                result = provider.power_off_bluetooth()
+        else:
+            provider.disconnect()
+            result = {"disconnected": True, "devices": [], "error": None}
+        status = self.get_provider_status("dualsense", refresh_hardware=False)
+        self._emit_event("provider_updated", status)
+        return {**result, "status": status}
+
+    def upsert_scene(self, scene: dict[str, Any]) -> dict[str, Any]:
+        saved = self.scene_engine.upsert_scene(scene)
+        self._emit_event("scenes_updated", {"scenes": self.scene_engine.list_scenes()})
+        return saved
+
+    def delete_scene(self, scene_id: str) -> bool:
+        deleted = self.scene_engine.delete_scene(scene_id)
+        if deleted:
+            self._emit_event("scenes_updated", {"scenes": self.scene_engine.list_scenes()})
+        return deleted
+
+    def get_game_profiles(self) -> dict[str, Any]:
+        return self.game_monitor.get_state_dict()
+
+    def upsert_game_profile(
+        self,
+        *,
+        exe: str,
+        preset: str,
+        name: str = "",
+        lightbar: str | None = None,
+        controller_id: str | None = "all",
+        enabled: bool = True,
+    ) -> dict[str, Any]:
+        saved = self.config_manager.upsert_game_profile(
+            exe=exe,
+            preset=preset,
+            name=name,
+            lightbar=lightbar,
+            controller_id=controller_id,
+            enabled=enabled,
+        )
+        self.game_monitor.trigger_check_now()
+        state = self.game_monitor.get_state_dict()
+        self._emit_event("game_profiles_updated", state)
+        return {"profile": saved, **state}
+
+    def delete_game_profile(self, exe: str) -> tuple[bool, dict[str, Any]]:
+        deleted = self.config_manager.delete_game_profile(exe)
+        if deleted:
+            self.game_monitor.trigger_check_now()
+        state = self.game_monitor.get_state_dict()
+        if deleted:
+            self._emit_event("game_profiles_updated", state)
+        return deleted, state
+
+    def set_dualsense_auto_mode(self, enabled: bool) -> dict[str, Any]:
+        self.config_manager.set_dualsense_auto_mode(enabled)
+        self.game_monitor.evaluate_once()
+        state = self.game_monitor.get_state_dict()
+        self._emit_event("game_profiles_updated", state)
+        return state
+
     def shutdown(self) -> None:
+        self.game_monitor.stop()
         self.debouncer.shutdown()
         for provider in self.providers.values():
             try:

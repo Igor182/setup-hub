@@ -1,4 +1,4 @@
-"""Ícone na bandeja do sistema do Windows (System Tray) com acesso rápido às Cenas."""
+"""Ícone na bandeja do sistema do Windows (System Tray) com acesso rápido às Cenas sincronizado."""
 
 from __future__ import annotations
 
@@ -13,48 +13,47 @@ except ImportError:  # pragma: no cover
     pystray = None
 
 from core.hub import SetupHubManager
+from core.paths import get_resource_dir
 from windows.autostart import is_autostart_enabled, set_autostart
 
 
 def create_tray_icon_image(size: int = 64, *, accent: str = "#3291ff") -> Image.Image:
-    """Gera dinamicamente o ícone minimalista Geist Dark do Setup Hub (sem depender de .ico externo)."""
+    """Carrega `assets/icon.png` / `assets/icon.ico` quando disponível ou gera o ícone Geist Dark."""
+    res_dir = get_resource_dir()
+    for candidate in (res_dir / "assets" / "icon.png", res_dir / "assets" / "icon.ico"):
+        if candidate.exists():
+            try:
+                img = Image.open(candidate).convert("RGBA")
+                if img.size != (size, size):
+                    img = img.resize((size, size), Image.Resampling.LANCZOS)
+                return img
+            except Exception:
+                pass
+
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-
     pad = max(2, size // 16)
     radius = max(8, size // 5)
-    # Fundo escuro arredondado estilo Geist (#111111) + borda sutil
     draw.rounded_rectangle(
         [pad, pad, size - pad, size - pad],
         radius=radius,
-        fill=(17, 17, 17, 255),
+        fill=(14, 15, 18, 255),
         outline=(54, 54, 54, 255),
         width=max(2, size // 32),
     )
-
-    # Símbolo central geométrico (3 barras de controle / hub)
-    bar_x1 = int(size * 0.27)
-    bar_x2 = int(size * 0.73)
+    bar_x1, bar_x2 = int(size * 0.27), int(size * 0.73)
     bar_h = max(3, size // 14)
     for idx, frac in enumerate((0.33, 0.50, 0.67)):
         y = int(size * frac)
-        draw.rounded_rectangle(
-            [bar_x1, y - bar_h // 2, bar_x2, y + bar_h // 2],
-            radius=bar_h // 2,
-            fill=(237, 237, 237, 235),
-        )
-        # Knob em posições alternadas (destaque azul na barra central)
-        knob_frac = (0.40, 0.64, 0.46)[idx]
-        kx = int(size * knob_frac)
+        draw.rounded_rectangle([bar_x1, y - bar_h // 2, bar_x2, y + bar_h // 2], radius=bar_h // 2, fill=(237, 237, 237, 235))
+        kx = int(size * (0.40, 0.64, 0.46)[idx])
         kr = max(4, size // 11)
-        knob_fill = accent if idx == 1 else "#ededed"
-        draw.ellipse([kx - kr, y - kr, kx + kr, y + kr], fill=knob_fill, outline=(17, 17, 17, 255), width=2)
-
+        draw.ellipse([kx - kr, y - kr, kx + kr, y + kr], fill=accent if idx == 1 else "#ededed", outline=(14, 15, 18, 255), width=2)
     return img
 
 
 class SystemTrayController:
-    """Gerencia o ícone na bandeja do Windows, menu de Cenas rápidas, autostart e encerramento."""
+    """Gerencia o ícone na bandeja do Windows, menu dinâmico de Cenas, autostart e encerramento."""
 
     def __init__(
         self,
@@ -68,6 +67,7 @@ class SystemTrayController:
         self._on_quit = on_quit
         self._icon: Any = None
         self._running = False
+        self._unsubscribe: Callable[[], None] | None = None
 
     def _run_bg(self, fn: Callable[[], Any]) -> None:
         threading.Thread(target=fn, daemon=True).start()
@@ -122,6 +122,20 @@ class SystemTrayController:
         )
         return pystray.Menu(*items)
 
+    def refresh_menu(self) -> None:
+        """Reconstrói e atualiza o menu da bandeja (ex.: após editar ou renomear uma cena na UI)."""
+        if self._icon is None or not self._running:
+            return
+        try:
+            self._icon.menu = self._build_menu()
+            self._icon.update_menu()
+        except Exception:
+            pass
+
+    def _on_hub_event(self, message: dict[str, Any]) -> None:
+        if message.get("event") in ("scenes_updated", "scene_applied"):
+            self.refresh_menu()
+
     def _handle_quit(self) -> None:
         self.stop()
         self._on_quit()
@@ -136,11 +150,18 @@ class SystemTrayController:
             menu=self._build_menu(),
         )
         self._running = True
+        self._unsubscribe = self._hub.subscribe(self._on_hub_event)
         self._icon.run_detached()
         return True
 
     def stop(self) -> None:
         self._running = False
+        if self._unsubscribe is not None:
+            try:
+                self._unsubscribe()
+            except Exception:
+                pass
+            self._unsubscribe = None
         if self._icon is not None:
             try:
                 self._icon.stop()

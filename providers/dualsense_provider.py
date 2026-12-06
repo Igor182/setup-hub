@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import IntEnum
+import hashlib
+import re
 import struct
 import sys
 import threading
@@ -39,8 +41,50 @@ CALIBRATION_FEATURE_REPORT_ID = 0x05
 # Bits 0x01 / 0x02 (rumble) ficam zerados para não conflitar com Steam/jogos.
 VALID_FLAG0_TRIGGERS_ONLY = 0x0C
 
-# Valid Flag 1: bit2 = lightbar RGB (0x04)
+# Valid Flag 1:
+#   bit0 (0x01) = mute_button_led (LED do microfone)
+#   bit2 (0x04) = lightbar RGB
+#   bit4 (0x10) = player_leds (LED inferior branco / indicador de jogador)
+VALID_FLAG1_MIC_LED = 0x01
 VALID_FLAG1_LIGHTBAR = 0x04
+VALID_FLAG1_PLAYER_LEDS = 0x10
+
+MIC_LED_OFF = 0x00
+MIC_LED_ON = 0x01
+MIC_LED_PULSE = 0x02
+
+PLAYER_LED_OFF = 0x00
+PLAYER_LED_P1 = 0x04
+PLAYER_LED_P2 = 0x02
+PLAYER_LED_P3 = 0x15
+PLAYER_LED_P4 = 0x1B
+DEFAULT_SLOT_PLAYER_LEDS: tuple[int, ...] = (
+    PLAYER_LED_P1,
+    PLAYER_LED_P2,
+    PLAYER_LED_P3,
+    PLAYER_LED_P4,
+)
+
+MIC_LED_NAMES: dict[int, str] = {
+    MIC_LED_OFF: "off",
+    MIC_LED_ON: "on",
+    MIC_LED_PULSE: "pulse",
+}
+
+MIC_LED_NAME_MAP: dict[str, int] = {
+    "off": MIC_LED_OFF,
+    "desligado": MIC_LED_OFF,
+    "none": MIC_LED_OFF,
+    "0": MIC_LED_OFF,
+    "on": MIC_LED_ON,
+    "solid": MIC_LED_ON,
+    "ligado": MIC_LED_ON,
+    "1": MIC_LED_ON,
+    "pulse": MIC_LED_PULSE,
+    "pulsing": MIC_LED_PULSE,
+    "pulsando": MIC_LED_PULSE,
+    "2": MIC_LED_PULSE,
+}
 
 # Valid Flag 2: bit1 = lightbar setup control (0x02)
 VALID_FLAG2_LIGHTBAR_SETUP = 0x02
@@ -147,6 +191,100 @@ def parse_hex_color(color: str | tuple[int, int, int] | list[int]) -> tuple[int,
     )
 
 
+def parse_mic_led_mode(value: int | str | bool) -> int:
+    """Converte modo do LED do microfone em 0x00 (off), 0x01 (on) ou 0x02 (pulse)."""
+    if isinstance(value, bool):
+        return MIC_LED_ON if value else MIC_LED_OFF
+    if isinstance(value, int):
+        if value not in (MIC_LED_OFF, MIC_LED_ON, MIC_LED_PULSE):
+            raise ValueError(f"Modo inválido para mic_led: {value!r} (esperado 0, 1 ou 2)")
+        return value
+    key = str(value).strip().lower()
+    if key in MIC_LED_NAME_MAP:
+        return MIC_LED_NAME_MAP[key]
+    raise ValueError(f"Modo inválido para mic_led: {value!r} (use 'off', 'on' ou 'pulse')")
+
+
+def parse_player_leds_mask(value: int | str | bool, *, default_on_mask: int = PLAYER_LED_P1) -> int:
+    """Converte LED inferior do jogador em máscara de bits (0x00 apagado, 0x04 J1, 0x02 J2)."""
+    if isinstance(value, bool):
+        return (default_on_mask or PLAYER_LED_P1) if value else PLAYER_LED_OFF
+    if isinstance(value, int):
+        return int(value) & 0x1F
+    key = str(value).strip().lower()
+    if key in {"off", "desligado", "false", "0", "none"}:
+        return PLAYER_LED_OFF
+    if key in {"on", "ligado", "true"}:
+        return default_on_mask or PLAYER_LED_P1
+    if key in {"p1", "player1", "jogador1", "4", "0x04"}:
+        return PLAYER_LED_P1
+    if key in {"p2", "player2", "jogador2", "2", "0x02"}:
+        return PLAYER_LED_P2
+    if key in {"p3", "player3", "jogador3"}:
+        return PLAYER_LED_P3
+    if key in {"p4", "player4", "jogador4"}:
+        return PLAYER_LED_P4
+    try:
+        return int(key, 0) & 0x1F
+    except ValueError as exc:
+        raise ValueError(f"Valor inválido para player_led: {value!r}") from exc
+
+
+def normalize_mac_hex(raw: str | None) -> str | None:
+    """Normaliza um endereço MAC de 12 caracteres hex (sem separadores) em minúsculas."""
+    if not raw:
+        return None
+    cleaned = re.sub(r"[^0-9a-fA-F]", "", str(raw))
+    if len(cleaned) == 12 and cleaned != "000000000000":
+        return cleaned.lower()
+    return None
+
+
+def format_mac_colon(mac_hex: str | None) -> str | None:
+    norm = normalize_mac_hex(mac_hex)
+    if not norm:
+        return None
+    return ":".join(norm[i : i + 2].upper() for i in range(0, 12, 2))
+
+
+def extract_dualsense_mac(serial_number: str | None, device_path: str | None) -> str | None:
+    """Extrai o endereço MAC Bluetooth (AA:BB:CC:DD:EE:FF) do serial HID ou do device_path."""
+    sn_norm = normalize_mac_hex(serial_number)
+    if sn_norm:
+        return format_mac_colon(sn_norm)
+    if device_path:
+        low = device_path.lower()
+        for pattern in (
+            r"dev_([0-9a-f]{12})",
+            r"&([0-9a-f]{12})&",
+            r"_([0-9a-f]{12})#",
+        ):
+            m = re.search(pattern, low)
+            if m:
+                cand = m.group(1)
+                if cand not in {"000000000000", "0002054c0ce6", "0002054c0df2"}:
+                    return format_mac_colon(cand)
+    return None
+
+
+def compute_stable_controller_id(
+    *,
+    serial_number: str | None = None,
+    bt_mac: str | None = None,
+    device_path: str = "",
+) -> str:
+    """Gera um controller_id estável baseado no MAC/serial ou hash do device_path."""
+    mac_norm = normalize_mac_hex(bt_mac) or normalize_mac_hex(serial_number)
+    if mac_norm:
+        return f"ds_{mac_norm}"
+    if serial_number:
+        clean_sn = re.sub(r"[^0-9a-zA-Z]", "", serial_number).lower()
+        if clean_sn:
+            return f"ds_{clean_sn[:16]}"
+    digest = hashlib.sha1((device_path or "unknown").lower().encode("utf-8")).hexdigest()[:10]
+    return f"ds_{digest}"
+
+
 def compute_bluetooth_crc32(payload_without_crc: bytes | bytearray) -> int:
     """Calcula CRC-32 IEEE 802.3 (polinômio 0xEDB88320) com semente 0xA2."""
     return zlib.crc32(bytes([BT_CRC_SEED]) + bytes(payload_without_crc)) & 0xFFFFFFFF
@@ -207,42 +345,52 @@ class DualSensePacketBuilder:
         l2: TriggerEffect | None = None,
         r2: TriggerEffect | None = None,
         lightbar_rgb: tuple[int, int, int] | None = None,
+        mic_led_mode: int | None = None,
+        player_leds_mask: int | None = None,
     ) -> bytes:
-        """Monta pacote isolado apenas com as flags dos recursos solicitados."""
+        """Monta pacote HID DualSense (USB 0x02 / BT 0x31+CRC32) com flags exatas dos recursos."""
         include_triggers = l2 is not None or r2 is not None
         valid_flag0 = VALID_FLAG0_TRIGGERS_ONLY if include_triggers else 0x00
-        valid_flag1 = VALID_FLAG1_LIGHTBAR if lightbar_rgb is not None else 0x00
+        valid_flag1 = 0x00
+        if mic_led_mode is not None:
+            valid_flag1 |= VALID_FLAG1_MIC_LED
+        if lightbar_rgb is not None:
+            valid_flag1 |= VALID_FLAG1_LIGHTBAR
+        if player_leds_mask is not None:
+            valid_flag1 |= VALID_FLAG1_PLAYER_LEDS
 
         if transport == "usb":
             buf = bytearray(USB_OUTPUT_REPORT_LENGTH)
             buf[0] = USB_REPORT_ID
-            buf[1] = valid_flag0
-            buf[2] = valid_flag1
-            if include_triggers:
-                self._write_trigger_block(buf, 11, r2 or TriggerEffect())
-                self._write_trigger_block(buf, 22, l2 or TriggerEffect())
-            if lightbar_rgb is not None:
-                buf[45] = _clamp_byte(lightbar_rgb[0])
-                buf[46] = _clamp_byte(lightbar_rgb[1])
-                buf[47] = _clamp_byte(lightbar_rgb[2])
-            return bytes(buf)
+            base = 1
+        else:
+            buf = bytearray(BT_OUTPUT_REPORT_LENGTH)
+            buf[0] = BT_REPORT_ID
+            buf[1] = self._next_seq_byte()
+            buf[2] = BT_OUTPUT_TAG
+            base = 3
 
-        buf = bytearray(BT_OUTPUT_REPORT_LENGTH)
-        buf[0] = BT_REPORT_ID
-        buf[1] = self._next_seq_byte()
-        buf[2] = BT_OUTPUT_TAG
-        buf[3] = valid_flag0
-        buf[4] = valid_flag1
+        buf[base + 0] = valid_flag0
+        buf[base + 1] = valid_flag1
+
+        if mic_led_mode is not None:
+            buf[base + 8] = _clamp_byte(mic_led_mode, 0, 2)
+
         if include_triggers:
-            self._write_trigger_block(buf, 13, r2 or TriggerEffect())
-            self._write_trigger_block(buf, 24, l2 or TriggerEffect())
-        if lightbar_rgb is not None:
-            buf[47] = _clamp_byte(lightbar_rgb[0])
-            buf[48] = _clamp_byte(lightbar_rgb[1])
-            buf[49] = _clamp_byte(lightbar_rgb[2])
+            self._write_trigger_block(buf, base + 10, r2 or TriggerEffect())
+            self._write_trigger_block(buf, base + 21, l2 or TriggerEffect())
 
-        crc = compute_bluetooth_crc32(buf[:BT_CRC_OFFSET])
-        struct.pack_into("<I", buf, BT_CRC_OFFSET, crc)
+        if player_leds_mask is not None:
+            buf[base + 43] = int(player_leds_mask) & 0x1F
+
+        if lightbar_rgb is not None:
+            buf[base + 44] = _clamp_byte(lightbar_rgb[0])
+            buf[base + 45] = _clamp_byte(lightbar_rgb[1])
+            buf[base + 46] = _clamp_byte(lightbar_rgb[2])
+
+        if transport != "usb":
+            crc = compute_bluetooth_crc32(buf[:BT_CRC_OFFSET])
+            struct.pack_into("<I", buf, BT_CRC_OFFSET, crc)
         return bytes(buf)
 
     def build_reset_packet(self, transport: str = "bluetooth") -> bytes:
@@ -350,6 +498,9 @@ if sys.platform == "win32":
     _hid.HidD_SetOutputReport.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.ULONG]
     _hid.HidD_SetOutputReport.restype = wintypes.BOOL
 
+    _hid.HidD_GetSerialNumberString.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.ULONG]
+    _hid.HidD_GetSerialNumberString.restype = wintypes.BOOL
+
     _setupapi.SetupDiGetClassDevsW.argtypes = [
         ctypes.POINTER(GUID),
         wintypes.LPCWSTR,
@@ -429,6 +580,214 @@ if sys.platform == "win32":
     _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     _kernel32.CloseHandle.restype = wintypes.BOOL
 
+    _kernel32.DeviceIoControl.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_void_p,
+    ]
+    _kernel32.DeviceIoControl.restype = wintypes.BOOL
+
+    # Windows Bluetooth API (`BluetoothAPIs.dll` + `IOCTL_BTH_DISCONNECT_DEVICE`)
+    IOCTL_BTH_DISCONNECT_DEVICE = 0x0041000C
+    BLUETOOTH_MAX_NAME_SIZE = 248
+
+    class SYSTEMTIME(ctypes.Structure):
+        _fields_ = [
+            ("wYear", wintypes.WORD),
+            ("wMonth", wintypes.WORD),
+            ("wDayOfWeek", wintypes.WORD),
+            ("wDay", wintypes.WORD),
+            ("wHour", wintypes.WORD),
+            ("wMinute", wintypes.WORD),
+            ("wSecond", wintypes.WORD),
+            ("wMilliseconds", wintypes.WORD),
+        ]
+
+    class BLUETOOTH_FIND_RADIO_PARAMS(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD)]
+
+    class BLUETOOTH_DEVICE_SEARCH_PARAMS(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("fReturnAuthenticated", wintypes.BOOL),
+            ("fReturnRemembered", wintypes.BOOL),
+            ("fReturnUnknown", wintypes.BOOL),
+            ("fReturnConnected", wintypes.BOOL),
+            ("fIssueInquiry", wintypes.BOOL),
+            ("cTimeoutMultiplier", ctypes.c_ubyte),
+            ("hRadio", wintypes.HANDLE),
+        ]
+
+    class BLUETOOTH_DEVICE_INFO(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("Address", ctypes.c_uint64),
+            ("ulClassofDevice", wintypes.ULONG),
+            ("fConnected", wintypes.BOOL),
+            ("fRemembered", wintypes.BOOL),
+            ("fAuthenticated", wintypes.BOOL),
+            ("stLastSeen", SYSTEMTIME),
+            ("stLastUsed", SYSTEMTIME),
+            ("szName", ctypes.c_wchar * BLUETOOTH_MAX_NAME_SIZE),
+        ]
+
+    try:
+        _bth_apis = ctypes.WinDLL("BluetoothAPIs.dll", use_last_error=True)
+        _bth_apis.BluetoothFindFirstRadio.argtypes = [
+            ctypes.POINTER(BLUETOOTH_FIND_RADIO_PARAMS),
+            ctypes.POINTER(wintypes.HANDLE),
+        ]
+        _bth_apis.BluetoothFindFirstRadio.restype = wintypes.HANDLE
+
+        _bth_apis.BluetoothFindNextRadio.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.HANDLE)]
+        _bth_apis.BluetoothFindNextRadio.restype = wintypes.BOOL
+
+        _bth_apis.BluetoothFindRadioClose.argtypes = [wintypes.HANDLE]
+        _bth_apis.BluetoothFindRadioClose.restype = wintypes.BOOL
+
+        _bth_apis.BluetoothFindFirstDevice.argtypes = [
+            ctypes.POINTER(BLUETOOTH_DEVICE_SEARCH_PARAMS),
+            ctypes.POINTER(BLUETOOTH_DEVICE_INFO),
+        ]
+        _bth_apis.BluetoothFindFirstDevice.restype = wintypes.HANDLE
+
+        _bth_apis.BluetoothFindNextDevice.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(BLUETOOTH_DEVICE_INFO),
+        ]
+        _bth_apis.BluetoothFindNextDevice.restype = wintypes.BOOL
+
+        _bth_apis.BluetoothFindDeviceClose.argtypes = [wintypes.HANDLE]
+        _bth_apis.BluetoothFindDeviceClose.restype = wintypes.BOOL
+    except OSError:
+        _bth_apis = None
+
+
+def _format_bth_mac(addr_u64: int) -> str:
+    octets = [(addr_u64 >> (8 * i)) & 0xFF for i in range(5, -1, -1)]
+    return ":".join(f"{b:02X}" for b in octets)
+
+
+def disconnect_dualsense_bluetooth_windows(
+    known_hid_paths: list[str] | None = None,
+    *,
+    target_macs: list[str] | None = None,
+    strict_target: bool = False,
+) -> dict[str, Any]:
+    """Desconecta (e desliga) controles Sony DualSense pareados via Bluetooth usando `IOCTL_BTH_DISCONNECT_DEVICE`.
+
+    Quando `strict_target=True` (desconexão individual de um `controller_id`), desconecta exclusivamente
+    o endereço MAC correspondente, preservando quaisquer outros controles DualSense conectados.
+    """
+    if sys.platform != "win32":
+        return {"disconnected": False, "devices": [], "error": "Desligamento Bluetooth suportado apenas no Windows."}
+    if _bth_apis is None:
+        return {"disconnected": False, "devices": [], "error": "Biblioteca BluetoothAPIs.dll indisponível neste Windows."}
+
+    paths_lower = [p.lower() for p in (known_hid_paths or []) if p]
+    target_mac_set = {m for m in (normalize_mac_hex(x) for x in (target_macs or [])) if m}
+    disconnected_list: list[dict[str, str]] = []
+    errors: list[str] = []
+
+    radio_params = BLUETOOTH_FIND_RADIO_PARAMS(dwSize=ctypes.sizeof(BLUETOOTH_FIND_RADIO_PARAMS))
+    h_radio = wintypes.HANDLE()
+    h_radio_find = _bth_apis.BluetoothFindFirstRadio(ctypes.byref(radio_params), ctypes.byref(h_radio))
+    if not h_radio_find:
+        return {
+            "disconnected": False,
+            "devices": [],
+            "error": "Nenhum adaptador/rádio Bluetooth ativo encontrado no Windows.",
+        }
+
+    try:
+        while True:
+            try:
+                search_params = BLUETOOTH_DEVICE_SEARCH_PARAMS(
+                    dwSize=ctypes.sizeof(BLUETOOTH_DEVICE_SEARCH_PARAMS),
+                    fReturnAuthenticated=True,
+                    fReturnRemembered=True,
+                    fReturnUnknown=False,
+                    fReturnConnected=True,
+                    fIssueInquiry=False,
+                    cTimeoutMultiplier=0,
+                    hRadio=h_radio,
+                )
+                dev_info = BLUETOOTH_DEVICE_INFO(dwSize=ctypes.sizeof(BLUETOOTH_DEVICE_INFO))
+                h_dev_find = _bth_apis.BluetoothFindFirstDevice(
+                    ctypes.byref(search_params),
+                    ctypes.byref(dev_info),
+                )
+                if h_dev_find:
+                    try:
+                        while True:
+                            if dev_info.fConnected:
+                                name = str(dev_info.szName or "").strip()
+                                name_low = name.lower()
+                                mac_hex = f"{dev_info.Address:012x}"
+                                if strict_target:
+                                    is_target = (mac_hex in target_mac_set) or any(mac_hex in p for p in paths_lower)
+                                else:
+                                    is_target = (
+                                        (mac_hex in target_mac_set)
+                                        or ("dualsense" in name_low)
+                                        or ("wireless controller" in name_low)
+                                        or any(mac_hex in p for p in paths_lower)
+                                    )
+                                if is_target:
+                                    bth_addr = ctypes.c_uint64(dev_info.Address)
+                                    bytes_ret = wintypes.DWORD(0)
+                                    ok = _kernel32.DeviceIoControl(
+                                        h_radio,
+                                        IOCTL_BTH_DISCONNECT_DEVICE,
+                                        ctypes.byref(bth_addr),
+                                        ctypes.sizeof(bth_addr),
+                                        None,
+                                        0,
+                                        ctypes.byref(bytes_ret),
+                                        None,
+                                    )
+                                    if ok:
+                                        disconnected_list.append(
+                                            {"name": name or "DualSense", "mac": _format_bth_mac(dev_info.Address)}
+                                        )
+                                    else:
+                                        err_code = ctypes.get_last_error()
+                                        errors.append(f"{name} ({_format_bth_mac(dev_info.Address)}): Win32Error={err_code}")
+
+                            if not _bth_apis.BluetoothFindNextDevice(h_dev_find, ctypes.byref(dev_info)):
+                                break
+                    finally:
+                        _bth_apis.BluetoothFindDeviceClose(h_dev_find)
+            finally:
+                _kernel32.CloseHandle(h_radio)
+
+            h_radio = wintypes.HANDLE()
+            if not _bth_apis.BluetoothFindNextRadio(h_radio_find, ctypes.byref(h_radio)):
+                break
+    finally:
+        _bth_apis.BluetoothFindRadioClose(h_radio_find)
+
+    if disconnected_list:
+        return {"disconnected": True, "devices": disconnected_list, "error": None}
+    if errors:
+        return {"disconnected": False, "devices": [], "error": "; ".join(errors)}
+    if strict_target:
+        return {
+            "disconnected": False,
+            "devices": [],
+            "error": "Endereço MAC Bluetooth do controle selecionado não foi encontrado entre dispositivos conectados.",
+        }
+    return {
+        "disconnected": False,
+        "devices": [],
+        "error": "Nenhum DualSense conectado via Bluetooth foi encontrado para desligar.",
+    }
+
 
 @dataclass
 class _OpenDualSense:
@@ -440,7 +799,64 @@ class _OpenDualSense:
     output_len: int
     feature_len: int
     handle: int
+    serial_number: str = ""
+    bt_mac: str | None = None
+    controller_id: str = ""
     lightbar_initialized: bool = False
+
+
+@dataclass
+class DualSenseControllerState:
+    """Estado independente mantido por cada controle DualSense conectado."""
+
+    controller_id: str
+    slot: int
+    name: str
+    model_name: str
+    product_id: int
+    transport: str
+    device_path: str
+    serial_number: str = ""
+    bt_mac: str | None = None
+    battery: dict[str, Any] | None = None
+    preset: str = "off"
+    l2_effect: TriggerEffect = field(default_factory=lambda: TriggerEffect("off"))
+    r2_effect: TriggerEffect = field(default_factory=lambda: TriggerEffect("off"))
+    lightbar_rgb: tuple[int, int, int] | None = None
+    lightbar_hex: str | None = None
+    mic_led_mode: int = MIC_LED_OFF
+    player_leds_mask: int = PLAYER_LED_P1
+    default_player_leds_mask: int = PLAYER_LED_P1
+    connected: bool = True
+    last_write: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        battery_percent = self.battery.get("percent") if isinstance(self.battery, dict) else None
+        return {
+            "controller_id": self.controller_id,
+            "slot": self.slot,
+            "name": self.name,
+            "model": self.model_name,
+            "product_id": f"0x{self.product_id:04X}",
+            "transport": self.transport,
+            "connection_type": self.transport.upper(),
+            "serial_number": self.serial_number,
+            "bt_mac": self.bt_mac,
+            "connected": self.connected,
+            "battery": self.battery,
+            "battery_percent": battery_percent,
+            "preset": self.preset,
+            "l2": self.l2_effect.to_dict(),
+            "r2": self.r2_effect.to_dict(),
+            "lightbar": self.lightbar_hex,
+            "lightbar_rgb": list(self.lightbar_rgb) if self.lightbar_rgb is not None else None,
+            "mic_led": MIC_LED_NAMES.get(self.mic_led_mode, "off"),
+            "mic_led_mode": self.mic_led_mode,
+            "player_led": self.player_leds_mask != PLAYER_LED_OFF,
+            "player_leds_mask": self.player_leds_mask,
+            "default_player_leds_mask": self.default_player_leds_mask,
+            "last_write": self.last_write,
+        }
 
 
 class _Win32DualSenseHid:
@@ -585,9 +1001,23 @@ class _Win32DualSenseHid:
                     return None
 
                 transport = "bluetooth" if caps.OutputReportByteLength >= BT_OUTPUT_REPORT_LENGTH else "usb"
+
+                serial_buf = ctypes.create_unicode_buffer(128)
+                serial_number = ""
+                if _hid.HidD_GetSerialNumberString(handle, serial_buf, ctypes.sizeof(serial_buf)):
+                    serial_number = str(serial_buf.value or "").strip()
+
+                bt_mac = extract_dualsense_mac(serial_number, path)
+                controller_id = compute_stable_controller_id(
+                    serial_number=serial_number,
+                    bt_mac=bt_mac,
+                    device_path=path,
+                )
+
                 diag_lines.append(
-                    f"DualSense encontrado ({transport.upper()}): PID=0x{attrs.ProductID:04X}, "
-                    f"In={caps.InputReportByteLength}, Out={caps.OutputReportByteLength}, Feat={caps.FeatureReportByteLength}"
+                    f"DualSense encontrado ({transport.upper()}, id={controller_id}, mac={bt_mac or 'N/A'}): "
+                    f"PID=0x{attrs.ProductID:04X}, In={caps.InputReportByteLength}, "
+                    f"Out={caps.OutputReportByteLength}, Feat={caps.FeatureReportByteLength}"
                 )
                 return {
                     "path": path,
@@ -597,6 +1027,9 @@ class _Win32DualSenseHid:
                     "input_len": caps.InputReportByteLength,
                     "output_len": caps.OutputReportByteLength,
                     "feature_len": caps.FeatureReportByteLength,
+                    "serial_number": serial_number,
+                    "bt_mac": bt_mac,
+                    "controller_id": controller_id,
                 }
             finally:
                 _hid.HidD_FreePreparsedData(preparsed)
@@ -636,6 +1069,14 @@ class _Win32DualSenseHid:
             output_len=meta["output_len"],
             feature_len=meta["feature_len"],
             handle=handle,
+            serial_number=meta.get("serial_number", ""),
+            bt_mac=meta.get("bt_mac"),
+            controller_id=meta.get("controller_id")
+            or compute_stable_controller_id(
+                serial_number=meta.get("serial_number"),
+                bt_mac=meta.get("bt_mac"),
+                device_path=meta["path"],
+            ),
         )
 
     def send_report(self, device: _OpenDualSense, report: bytes) -> bool:
@@ -751,29 +1192,56 @@ class _Win32DualSenseHid:
         if old is not None:
             _kernel32.CloseHandle(old.handle)
 
+    def close_device(self, device_path: str) -> bool:
+        with self._lock:
+            key = device_path.lower()
+            old = self._devices.pop(key, None)
+            if old is None:
+                return False
+            if sys.platform == "win32" and getattr(old, "handle", 0):
+                _kernel32.CloseHandle(old.handle)
+            return True
+
     def close_all(self) -> None:
         with self._lock:
             for dev in self._devices.values():
-                _kernel32.CloseHandle(dev.handle)
+                if sys.platform == "win32" and getattr(dev, "handle", 0):
+                    _kernel32.CloseHandle(dev.handle)
             self._devices.clear()
 
 
 class DualSenseProvider(BaseProvider):
-    """Provider do controle Sony DualSense (Gatilhos Adaptáveis, Lightbar e Bateria)."""
+    """Provider multi-controle Sony DualSense (Gatilhos Adaptáveis, Lightbar, LEDs auxiliares e Bateria)."""
 
     provider_id = "dualsense"
     display_name = "Sony DualSense"
 
-    def __init__(self, *, reset_on_disconnect: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        reset_on_disconnect: bool = True,
+        nicknames: dict[str, str] | None = None,
+    ) -> None:
         self._hid = _Win32DualSenseHid()
         self._builder = DualSensePacketBuilder()
         self._reset_on_disconnect = reset_on_disconnect
         self._lock = threading.RLock()
 
-        self._active_preset: str = "off"
-        self._l2: TriggerEffect = TriggerEffect("off")
-        self._r2: TriggerEffect = TriggerEffect("off")
-        self._lightbar_hex: str | None = None
+        # Estado independente por controle (`controllers[controller_id]`)
+        self.controllers: dict[str, DualSenseControllerState] = {}
+        self._dev_by_id: dict[str, _OpenDualSense] = {}
+        self._custom_names: dict[str, str] = {
+            str(k): str(v).strip() for k, v in (nicknames or {}).items() if str(v).strip()
+        }
+
+        # Fallback global quando nenhum controle estiver conectado
+        self._fallback_preset: str = "off"
+        self._fallback_l2: TriggerEffect = TriggerEffect("off")
+        self._fallback_r2: TriggerEffect = TriggerEffect("off")
+        self._fallback_lightbar_rgb: tuple[int, int, int] | None = None
+        self._fallback_lightbar_hex: str | None = None
+        self._fallback_mic_led_mode: int = MIC_LED_OFF
+        self._fallback_player_leds_mask: int = PLAYER_LED_P1
 
         self._keep_alive_stop = threading.Event()
         self._keep_alive_thread: threading.Thread | None = None
@@ -783,19 +1251,218 @@ class DualSenseProvider(BaseProvider):
     def list_presets() -> dict[str, dict[str, Any]]:
         return TRIGGER_PRESETS
 
+    def _primary_controller(self) -> DualSenseControllerState | None:
+        active = self._ordered_connected_states_locked()
+        return active[0] if active else None
+
+    # Propriedades de compatibilidade com código/testes legados (refletem o controle primário)
+    @property
+    def l2_effect(self) -> TriggerEffect:
+        c = self._primary_controller()
+        return c.l2_effect if c else self._fallback_l2
+
+    @property
+    def r2_effect(self) -> TriggerEffect:
+        c = self._primary_controller()
+        return c.r2_effect if c else self._fallback_r2
+
+    @property
+    def lightbar_rgb(self) -> tuple[int, int, int] | None:
+        c = self._primary_controller()
+        return c.lightbar_rgb if c else self._fallback_lightbar_rgb
+
+    @property
+    def mic_led_mode(self) -> int:
+        c = self._primary_controller()
+        return c.mic_led_mode if c else self._fallback_mic_led_mode
+
+    @property
+    def player_leds_mask(self) -> int:
+        c = self._primary_controller()
+        return c.player_leds_mask if c else self._fallback_player_leds_mask
+
+    def _ordered_connected_states_locked(self) -> list[DualSenseControllerState]:
+        return sorted(
+            (c for c in self.controllers.values() if c.connected and c.controller_id in self._dev_by_id),
+            key=lambda c: (c.slot, c.controller_id),
+        )
+
+    def _sync_controllers_locked(self) -> list[DualSenseControllerState]:
+        """Sincroniza `self._hid.devices` com o dicionário independente `self.controllers`."""
+        devices = list(self._hid.devices)
+        seen_ids: set[str] = set()
+        self._dev_by_id.clear()
+
+        used_slots = {
+            c.slot
+            for c in self.controllers.values()
+            if c.connected
+        }
+
+        for idx, dev in enumerate(devices):
+            serial = str(getattr(dev, "serial_number", "") or "")
+            bt_mac = getattr(dev, "bt_mac", None) or extract_dualsense_mac(serial, dev.device_path)
+            cid = str(getattr(dev, "controller_id", "") or "").strip()
+            if not cid:
+                cid = compute_stable_controller_id(
+                    serial_number=serial,
+                    bt_mac=bt_mac,
+                    device_path=dev.device_path,
+                )
+            # Evita colisão caso dois mocks tenham o mesmo path/id
+            if cid in seen_ids:
+                cid = f"{cid}_{idx}"
+            seen_ids.add(cid)
+            self._dev_by_id[cid] = dev
+
+            existing = self.controllers.get(cid)
+            if existing is not None:
+                existing.connected = True
+                existing.transport = dev.transport
+                existing.device_path = dev.device_path
+                existing.product_id = dev.product_id
+                existing.model_name = dev.model_name
+                if serial:
+                    existing.serial_number = serial
+                if bt_mac:
+                    existing.bt_mac = bt_mac
+                if cid in self._custom_names:
+                    existing.name = self._custom_names[cid]
+                used_slots.add(existing.slot)
+            else:
+                slot = 1
+                while slot in used_slots:
+                    slot += 1
+                used_slots.add(slot)
+                default_led = (
+                    DEFAULT_SLOT_PLAYER_LEDS[slot - 1]
+                    if slot <= len(DEFAULT_SLOT_PLAYER_LEDS)
+                    else PLAYER_LED_P1
+                )
+                default_name = self._custom_names.get(cid) or f"{dev.model_name} #{slot}"
+                self.controllers[cid] = DualSenseControllerState(
+                    controller_id=cid,
+                    slot=slot,
+                    name=default_name,
+                    model_name=dev.model_name,
+                    product_id=dev.product_id,
+                    transport=dev.transport,
+                    device_path=dev.device_path,
+                    serial_number=serial,
+                    bt_mac=bt_mac,
+                    player_leds_mask=default_led,
+                    default_player_leds_mask=default_led,
+                    connected=True,
+                )
+
+        # Marca controles que desconectaram (preservando estado caso reconectem)
+        for cid, ctrl in self.controllers.items():
+            if cid not in seen_ids:
+                ctrl.connected = False
+
+        return self._ordered_connected_states_locked()
+
+    def _resolve_targets_locked(
+        self, controller_id: str | None
+    ) -> list[tuple[DualSenseControllerState, _OpenDualSense]]:
+        ordered = self._ordered_connected_states_locked()
+        if not ordered:
+            return []
+
+        raw = "" if controller_id is None else str(controller_id).strip()
+        if not raw or raw.lower() == "all":
+            return [(c, self._dev_by_id[c.controller_id]) for c in ordered if c.controller_id in self._dev_by_id]
+
+        low = raw.lower()
+        # 1) Match exato por controller_id
+        for c in ordered:
+            if c.controller_id.lower() == low:
+                return [(c, self._dev_by_id[c.controller_id])]
+
+        # 2) Alias posicional ("ds_0", "ds_1", "0", "1")
+        m_pos = re.fullmatch(r"(?:ds_)?(\d+)", low)
+        if m_pos:
+            idx = int(m_pos.group(1))
+            if 0 <= idx < len(ordered):
+                c = ordered[idx]
+                return [(c, self._dev_by_id[c.controller_id])]
+
+        # 3) Match por nome/apelido
+        for c in ordered:
+            if c.name.lower() == low:
+                return [(c, self._dev_by_id[c.controller_id])]
+
+        raise KeyError(f"Controle DualSense não encontrado: {controller_id!r}")
+
+    def rename_controller(self, controller_id: str, name: str) -> dict[str, Any]:
+        clean = str(name or "").strip()
+        if not clean:
+            raise ValueError("Nome do controle não pode ser vazio.")
+        with self._lock:
+            self._sync_controllers_locked()
+            targets = self._resolve_targets_locked(controller_id)
+            if not targets:
+                raise KeyError(f"Controle DualSense não encontrado: {controller_id!r}")
+            ctrl, _ = targets[0]
+            ctrl.name = clean
+            self._custom_names[ctrl.controller_id] = clean
+            return ctrl.to_dict()
+
+    def set_nicknames(self, nicknames: dict[str, str]) -> None:
+        with self._lock:
+            for cid, name in (nicknames or {}).items():
+                clean = str(name or "").strip()
+                if clean:
+                    self._custom_names[str(cid)] = clean
+                    if str(cid) in self.controllers:
+                        self.controllers[str(cid)].name = clean
+
+    def _summary_state_from_controller(self, ctrl: DualSenseControllerState | None) -> dict[str, Any]:
+        if ctrl is None:
+            return {
+                "preset": self._fallback_preset,
+                "l2": self._fallback_l2.to_dict(),
+                "r2": self._fallback_r2.to_dict(),
+                "lightbar": self._fallback_lightbar_hex,
+                "lightbar_rgb": list(self._fallback_lightbar_rgb) if self._fallback_lightbar_rgb is not None else None,
+                "mic_led": MIC_LED_NAMES.get(self._fallback_mic_led_mode, "off"),
+                "mic_led_mode": self._fallback_mic_led_mode,
+                "player_led": self._fallback_player_leds_mask != PLAYER_LED_OFF,
+                "player_leds_mask": self._fallback_player_leds_mask,
+                "keep_alive_ms": self._keep_alive_ms,
+                "presets": {k: v["label"] for k, v in TRIGGER_PRESETS.items()},
+            }
+        return {
+            "controller_id": ctrl.controller_id,
+            "preset": ctrl.preset,
+            "l2": ctrl.l2_effect.to_dict(),
+            "r2": ctrl.r2_effect.to_dict(),
+            "lightbar": ctrl.lightbar_hex,
+            "lightbar_rgb": list(ctrl.lightbar_rgb) if ctrl.lightbar_rgb is not None else None,
+            "mic_led": MIC_LED_NAMES.get(ctrl.mic_led_mode, "off"),
+            "mic_led_mode": ctrl.mic_led_mode,
+            "player_led": ctrl.player_leds_mask != PLAYER_LED_OFF,
+            "player_leds_mask": ctrl.player_leds_mask,
+            "battery": ctrl.battery,
+            "battery_percent": ctrl.battery.get("percent") if isinstance(ctrl.battery, dict) else None,
+            "keep_alive_ms": self._keep_alive_ms,
+            "last_write": ctrl.last_write or self._hid.last_write_status,
+            "presets": {k: v["label"] for k, v in TRIGGER_PRESETS.items()},
+        }
+
     def connect(self) -> bool:
         with self._lock:
             count = self._hid.refresh()
+            self._sync_controllers_locked()
             return count > 0
 
-    def get_status(self) -> ProviderStatus:
+    def get_status(self, *, controller_id: str | None = None, refresh_hardware: bool = False) -> ProviderStatus:
         with self._lock:
-            devices = self._hid.devices
-            if not devices:
+            if refresh_hardware or not self._hid.devices:
                 self._hid.refresh()
-                devices = self._hid.devices
+            ordered = self._sync_controllers_locked()
 
-            if not devices:
+            if not ordered:
                 return ProviderStatus(
                     provider_id=self.provider_id,
                     name=self.display_name,
@@ -803,101 +1470,221 @@ class DualSenseProvider(BaseProvider):
                     connection_type="disconnected",
                     state={
                         "controllers": [],
-                        "preset": self._active_preset,
-                        "l2": self._l2.to_dict(),
-                        "r2": self._r2.to_dict(),
-                        "lightbar": self._lightbar_hex,
-                        "keep_alive_ms": self._keep_alive_ms,
-                        "presets": {k: v["label"] for k, v in TRIGGER_PRESETS.items()},
+                        "controllers_map": {},
+                        "count": 0,
+                        **self._summary_state_from_controller(None),
                     },
                     error=self._hid.last_diagnostics,
                 )
 
-            primary = devices[0]
-            battery = self._hid.read_battery(primary)
-            controllers_info = [
-                {
-                    "model": d.model_name,
-                    "product_id": f"0x{d.product_id:04X}",
-                    "transport": d.transport,
-                }
-                for d in devices
-            ]
+            # Atualiza bateria individualmente para cada controle conectado
+            for ctrl in ordered:
+                dev = self._dev_by_id.get(ctrl.controller_id)
+                if dev is not None:
+                    bat = self._hid.read_battery(dev)
+                    if bat is not None:
+                        ctrl.battery = bat
+
+            focused: DualSenseControllerState = ordered[0]
+            if controller_id and str(controller_id).strip().lower() != "all":
+                targets = self._resolve_targets_locked(controller_id)
+                if targets:
+                    focused = targets[0][0]
+
+            controllers_list = [c.to_dict() for c in ordered]
+            controllers_map = {c.controller_id: c.to_dict() for c in ordered}
+
+            transports = {c.transport for c in ordered}
+            conn_type = ordered[0].transport if len(transports) == 1 else "mixed"
+            display = (
+                f"{ordered[0].name} (+{len(ordered) - 1})"
+                if len(ordered) > 1
+                else ordered[0].name
+            )
 
             return ProviderStatus(
                 provider_id=self.provider_id,
-                name=primary.model_name,
+                name=display,
                 connected=True,
-                connection_type=primary.transport,
+                connection_type=conn_type,
                 state={
-                    "controllers": controllers_info,
-                    "battery": battery,
-                    "preset": self._active_preset,
-                    "l2": self._l2.to_dict(),
-                    "r2": self._r2.to_dict(),
-                    "lightbar": self._lightbar_hex,
-                    "keep_alive_ms": self._keep_alive_ms,
-                    "last_write": self._hid.last_write_status,
-                    "presets": {k: v["label"] for k, v in TRIGGER_PRESETS.items()},
+                    "controllers": controllers_list,
+                    "controllers_map": controllers_map,
+                    "count": len(controllers_list),
+                    "selected_controller": focused.to_dict() if controller_id else None,
+                    **self._summary_state_from_controller(focused),
                 },
                 error=None,
             )
 
-    def set_state(self, payload: dict[str, Any]) -> bool:
-        """Aplica preset, gatilhos L2/R2 personalizados, Lightbar e/ou keep_alive_ms.
+    def set_triggers(
+        self,
+        *,
+        preset: str | None = None,
+        l2: dict[str, Any] | None = None,
+        r2: dict[str, Any] | None = None,
+        reset: bool = False,
+        controller_id: str | None = None,
+    ) -> bool:
+        """Atualiza gatilhos adaptáveis (L2/R2) em um controle específico ou em todos."""
+        payload: dict[str, Any] = {}
+        if controller_id is not None:
+            payload["controller_id"] = controller_id
+        if reset:
+            payload["reset"] = True
+        if preset is not None:
+            payload["preset"] = preset
+        if l2 is not None:
+            payload["l2"] = l2
+        if r2 is not None:
+            payload["r2"] = r2
+        if not payload or set(payload.keys()) == {"controller_id"}:
+            return True
+        return self.set_state(payload)
 
-        Exemplos de payload:
-            {"preset": "shooter"}
-            {"l2": {"mode": "continuous", "params": [20, 200, 0]}, "r2": {"mode": "weapon", "params": [30, 120, 255]}}
-            {"lightbar": "#3291ff"}
-            {"keep_alive_ms": 50}
-            {"reset": True}
+    def set_leds(
+        self,
+        *,
+        lightbar: str | tuple[int, int, int] | list[int] | None = None,
+        mic_led: int | str | bool | None = None,
+        player_led: int | str | bool | None = None,
+        controller_id: str | None = None,
+    ) -> bool:
+        """Atualiza Lightbar, LED do Microfone e/ou LED Inferior preservando gatilhos e demais controles."""
+        payload: dict[str, Any] = {}
+        if controller_id is not None:
+            payload["controller_id"] = controller_id
+        if lightbar is not None:
+            payload["lightbar"] = lightbar
+        if mic_led is not None:
+            payload["mic_led"] = mic_led
+        if player_led is not None:
+            payload["player_led"] = player_led
+        if not payload or set(payload.keys()) == {"controller_id"}:
+            return True
+        return self.set_state(payload)
+
+    def set_lightbar(
+        self,
+        lightbar: str | tuple[int, int, int] | list[int],
+        *,
+        controller_id: str | None = None,
+    ) -> bool:
+        return self.set_leds(lightbar=lightbar, controller_id=controller_id)
+
+    def set_state(self, payload: dict[str, Any]) -> bool:
+        """Aplica estado em um controle específico (`controller_id`) ou em todos (`None` / `"all"`).
+
+        Mantém estado independente por controle (`controllers[controller_id]`) e preserva todos os
+        campos do controle alvo ao montar o pacote HID (USB `0x02` / BT `0x31` + CRC-32).
         """
         with self._lock:
             if not self._hid.devices:
                 self._hid.refresh()
-            devices = self._hid.devices
-            if not devices:
-                return False
+            self._sync_controllers_locked()
 
-            if payload.get("reset"):
-                self._stop_keep_alive()
-                self._active_preset = "off"
-                self._l2 = TriggerEffect("off")
-                self._r2 = TriggerEffect("off")
-                return self._send_to_all(l2=self._l2, r2=self._r2, lightbar_rgb=None)
+            controller_id = payload.get("controller_id")
+            targets = self._resolve_targets_locked(controller_id)
 
-            send_triggers = False
+            # Pré-valida valores do payload antes de aplicar
+            parsed_preset: tuple[str, TriggerEffect, TriggerEffect] | None = None
             if "preset" in payload and payload["preset"] is not None:
                 preset_key = str(payload["preset"]).strip().lower()
                 if preset_key not in TRIGGER_PRESETS:
                     raise ValueError(f"Preset DualSense desconhecido: {preset_key!r}")
-                preset = TRIGGER_PRESETS[preset_key]
-                self._active_preset = preset_key
-                self._l2 = TriggerEffect.from_dict(preset["l2"])
-                self._r2 = TriggerEffect.from_dict(preset["r2"])
-                send_triggers = True
-
-            if "l2" in payload or "r2" in payload:
-                if "l2" in payload:
-                    self._l2 = TriggerEffect.from_dict(payload["l2"])
-                if "r2" in payload:
-                    self._r2 = TriggerEffect.from_dict(payload["r2"])
-                self._active_preset = "custom"
-                send_triggers = True
-
-            lightbar_rgb: tuple[int, int, int] | None = None
-            if "lightbar" in payload and payload["lightbar"] is not None:
-                lightbar_rgb = parse_hex_color(payload["lightbar"])
-                self._lightbar_hex = "#{:02x}{:02x}{:02x}".format(*lightbar_rgb)
-
-            ok = True
-            if send_triggers or lightbar_rgb is not None:
-                ok = self._send_to_all(
-                    l2=self._l2 if send_triggers else None,
-                    r2=self._r2 if send_triggers else None,
-                    lightbar_rgb=lightbar_rgb,
+                preset_def = TRIGGER_PRESETS[preset_key]
+                parsed_preset = (
+                    preset_key,
+                    TriggerEffect.from_dict(preset_def["l2"]),
+                    TriggerEffect.from_dict(preset_def["r2"]),
                 )
+
+            parsed_l2 = TriggerEffect.from_dict(payload["l2"]) if "l2" in payload else None
+            parsed_r2 = TriggerEffect.from_dict(payload["r2"]) if "r2" in payload else None
+
+            parsed_lightbar: tuple[int, int, int] | None = None
+            parsed_lightbar_hex: str | None = None
+            if "lightbar" in payload and payload["lightbar"] is not None:
+                parsed_lightbar = parse_hex_color(payload["lightbar"])
+                parsed_lightbar_hex = "#{:02x}{:02x}{:02x}".format(*parsed_lightbar)
+
+            mic_raw = payload.get("mic_led", payload.get("mic_led_mode"))
+            parsed_mic = parse_mic_led_mode(mic_raw) if mic_raw is not None else None
+
+            player_raw = payload.get("player_led", payload.get("player_leds_mask"))
+            has_player_led = player_raw is not None
+            if has_player_led:
+                # Valida formato mesmo sem controle conectado
+                _ = parse_player_leds_mask(player_raw)
+
+            do_reset = bool(payload.get("reset"))
+            should_send = any(
+                [
+                    do_reset,
+                    parsed_preset is not None,
+                    parsed_l2 is not None,
+                    parsed_r2 is not None,
+                    parsed_lightbar is not None,
+                    parsed_mic is not None,
+                    has_player_led,
+                ]
+            )
+
+            # Se nenhum controle estiver conectado, atualiza o fallback global e retorna False
+            if not targets:
+                if do_reset:
+                    self._stop_keep_alive()
+                    self._fallback_preset = "off"
+                    self._fallback_l2 = TriggerEffect("off")
+                    self._fallback_r2 = TriggerEffect("off")
+                if parsed_preset is not None:
+                    self._fallback_preset, self._fallback_l2, self._fallback_r2 = parsed_preset
+                if parsed_l2 is not None:
+                    self._fallback_l2 = parsed_l2
+                    self._fallback_preset = "custom"
+                if parsed_r2 is not None:
+                    self._fallback_r2 = parsed_r2
+                    self._fallback_preset = "custom"
+                if parsed_lightbar is not None:
+                    self._fallback_lightbar_rgb = parsed_lightbar
+                    self._fallback_lightbar_hex = parsed_lightbar_hex
+                if parsed_mic is not None:
+                    self._fallback_mic_led_mode = parsed_mic
+                if has_player_led:
+                    self._fallback_player_leds_mask = parse_player_leds_mask(player_raw)
+                return False
+
+            if do_reset and (not controller_id or str(controller_id).strip().lower() == "all"):
+                self._stop_keep_alive()
+
+            any_ok = not should_send
+            for ctrl, dev in targets:
+                if do_reset:
+                    ctrl.preset = "off"
+                    ctrl.l2_effect = TriggerEffect("off")
+                    ctrl.r2_effect = TriggerEffect("off")
+                if parsed_preset is not None:
+                    ctrl.preset, ctrl.l2_effect, ctrl.r2_effect = parsed_preset
+                if parsed_l2 is not None:
+                    ctrl.l2_effect = parsed_l2
+                    ctrl.preset = "custom"
+                if parsed_r2 is not None:
+                    ctrl.r2_effect = parsed_r2
+                    ctrl.preset = "custom"
+                if parsed_lightbar is not None:
+                    ctrl.lightbar_rgb = parsed_lightbar
+                    ctrl.lightbar_hex = parsed_lightbar_hex
+                if parsed_mic is not None:
+                    ctrl.mic_led_mode = parsed_mic
+                if has_player_led:
+                    ctrl.player_leds_mask = parse_player_leds_mask(
+                        player_raw,
+                        default_on_mask=ctrl.default_player_leds_mask,
+                    )
+
+                if should_send:
+                    if self._send_controller_state_locked(ctrl, dev):
+                        any_ok = True
 
             if "keep_alive_ms" in payload:
                 interval = int(payload["keep_alive_ms"] or 0)
@@ -906,29 +1693,35 @@ class DualSenseProvider(BaseProvider):
                 else:
                     self._stop_keep_alive()
 
-            return ok
+            return any_ok
 
-    def _send_to_all(
+    def _send_controller_state_locked(
         self,
-        *,
-        l2: TriggerEffect | None,
-        r2: TriggerEffect | None,
-        lightbar_rgb: tuple[int, int, int] | None,
+        ctrl: DualSenseControllerState,
+        dev: _OpenDualSense,
     ) -> bool:
-        any_ok = False
-        for dev in list(self._hid.devices):
-            if lightbar_rgb is not None and not dev.lightbar_initialized:
-                setup_pkt = self._builder.build_lightbar_setup_packet(dev.transport)
-                self._hid.send_report(dev, setup_pkt)
-                dev.lightbar_initialized = True
+        if (ctrl.lightbar_rgb is not None or ctrl.player_leds_mask is not None) and not dev.lightbar_initialized:
+            setup_pkt = self._builder.build_lightbar_setup_packet(dev.transport)
+            self._hid.send_report(dev, setup_pkt)
+            dev.lightbar_initialized = True
 
-            packet = self._builder.build_output_packet(
-                transport=dev.transport,
-                l2=l2,
-                r2=r2,
-                lightbar_rgb=lightbar_rgb,
-            )
-            if self._hid.send_report(dev, packet):
+        packet = self._builder.build_output_packet(
+            transport=dev.transport,
+            l2=ctrl.l2_effect,
+            r2=ctrl.r2_effect,
+            lightbar_rgb=ctrl.lightbar_rgb,
+            mic_led_mode=ctrl.mic_led_mode,
+            player_leds_mask=ctrl.player_leds_mask,
+        )
+        ok = self._hid.send_report(dev, packet)
+        ctrl.last_write = self._hid.last_write_status
+        return ok
+
+    def _send_all_current_states_locked(self) -> bool:
+        any_ok = False
+        for ctrl in self._ordered_connected_states_locked():
+            dev = self._dev_by_id.get(ctrl.controller_id)
+            if dev is not None and self._send_controller_state_locked(ctrl, dev):
                 any_ok = True
         return any_ok
 
@@ -943,7 +1736,8 @@ class DualSenseProvider(BaseProvider):
                 with self._lock:
                     if not self._hid.devices:
                         break
-                    self._send_to_all(l2=self._l2, r2=self._r2, lightbar_rgb=None)
+                    self._sync_controllers_locked()
+                    self._send_all_current_states_locked()
 
         self._keep_alive_thread = threading.Thread(
             target=_loop,
@@ -959,16 +1753,114 @@ class DualSenseProvider(BaseProvider):
             self._keep_alive_thread.join(timeout=0.5)
         self._keep_alive_thread = None
 
+    def power_off_bluetooth(self, *, controller_id: str | None = None) -> dict[str, Any]:
+        """Desconecta via Bluetooth um controle específico (`controller_id`) ou todos (`None`/`"all"`).
+
+        Quando um `controller_id` específico é informado, desconecta exclusivamente o endereço MAC
+        correspondente e mantém quaisquer outros controles conectados intactos.
+        """
+        with self._lock:
+            if not self._hid.devices:
+                self._hid.refresh()
+            self._sync_controllers_locked()
+
+            is_targeted = bool(controller_id and str(controller_id).strip().lower() != "all")
+            if is_targeted:
+                try:
+                    targets = self._resolve_targets_locked(controller_id)
+                except KeyError as exc:
+                    return {
+                        "disconnected": False,
+                        "controller_id": controller_id,
+                        "devices": [],
+                        "error": str(exc),
+                    }
+                if not targets:
+                    return {
+                        "disconnected": False,
+                        "controller_id": controller_id,
+                        "devices": [],
+                        "error": "Nenhum controle DualSense conectado no momento.",
+                    }
+
+                ctrl, dev = targets[0]
+                if dev.transport != "bluetooth":
+                    return {
+                        "disconnected": False,
+                        "controller_id": ctrl.controller_id,
+                        "devices": [],
+                        "error": f"{ctrl.name} está conectado via USB — o desligamento Bluetooth funciona apenas em controles sem fio.",
+                    }
+
+                # Libera gatilhos apenas do controle selecionado e fecha apenas o handle dele
+                try:
+                    reset_pkt = self._builder.build_output_packet(
+                        transport=dev.transport,
+                        l2=TriggerEffect("off"),
+                        r2=TriggerEffect("off"),
+                    )
+                    self._hid.send_report(dev, reset_pkt)
+                except Exception:
+                    pass
+
+                self._hid.close_device(dev.device_path)
+                self._dev_by_id.pop(ctrl.controller_id, None)
+                ctrl.connected = False
+                ctrl.preset = "off"
+                ctrl.l2_effect = TriggerEffect("off")
+                ctrl.r2_effect = TriggerEffect("off")
+
+                res = disconnect_dualsense_bluetooth_windows(
+                    known_hid_paths=[dev.device_path],
+                    target_macs=[ctrl.bt_mac] if ctrl.bt_mac else [],
+                    strict_target=True,
+                )
+                return {**res, "controller_id": ctrl.controller_id, "controller_name": ctrl.name}
+
+            # Modo global ("all"): desliga todos os DualSense Bluetooth
+            known_paths = [d.device_path for d in self._hid.devices]
+            target_macs = [c.bt_mac for c in self._ordered_connected_states_locked() if c.bt_mac]
+            self._stop_keep_alive()
+            for ctrl in self._ordered_connected_states_locked():
+                dev = self._dev_by_id.get(ctrl.controller_id)
+                if dev is not None:
+                    try:
+                        reset_pkt = self._builder.build_output_packet(
+                            transport=dev.transport,
+                            l2=TriggerEffect("off"),
+                            r2=TriggerEffect("off"),
+                        )
+                        self._hid.send_report(dev, reset_pkt)
+                    except Exception:
+                        pass
+                ctrl.connected = False
+                ctrl.preset = "off"
+                ctrl.l2_effect = TriggerEffect("off")
+                ctrl.r2_effect = TriggerEffect("off")
+
+            self._hid.close_all()
+            self._dev_by_id.clear()
+            return disconnect_dualsense_bluetooth_windows(
+                known_hid_paths=known_paths,
+                target_macs=target_macs,
+                strict_target=False,
+            )
+
     def disconnect(self) -> None:
         with self._lock:
             self._stop_keep_alive()
             if self._reset_on_disconnect and self._hid.devices:
-                try:
-                    self._send_to_all(
-                        l2=TriggerEffect("off"),
-                        r2=TriggerEffect("off"),
-                        lightbar_rgb=None,
-                    )
-                except Exception:
-                    pass
+                for dev in list(self._hid.devices):
+                    try:
+                        reset_pkt = self._builder.build_output_packet(
+                            transport=dev.transport,
+                            l2=TriggerEffect("off"),
+                            r2=TriggerEffect("off"),
+                        )
+                        self._hid.send_report(dev, reset_pkt)
+                    except Exception:
+                        pass
             self._hid.close_all()
+            self._dev_by_id.clear()
+            for ctrl in self.controllers.values():
+                ctrl.connected = False

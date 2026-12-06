@@ -1,7 +1,7 @@
 # Reference repositories (temporary inspection only)
 _refs/
 
-# Local secrets and device credentials
+# Local secrets, device credentials, and runtime user state
 .env
 .env.*
 !.env.example
@@ -10,6 +10,9 @@ devices.json
 tinytuya.json
 snapshot.json
 tuya-raw.json
+scenes_config.json
+game_profiles.json
+captura_completa.json
 
 # Python
 __pycache__/
@@ -35,6 +38,7 @@ wheels/
 *.egg-info/
 .installed.cfg
 *.egg
+*.spec
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/

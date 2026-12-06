@@ -1,4 +1,4 @@
-"""Gerenciador central de configurações (`config/devices.json`, `devices.json` e `config/scenes.json`)."""
+"""Gerenciador central de configurações (`scenes_config.json`, `game_profiles.json` e `devices.json`)."""
 
 from __future__ import annotations
 
@@ -8,17 +8,22 @@ from pathlib import Path
 import threading
 from typing import Any
 
+from core.paths import get_app_dir, get_resource_dir
 from providers.smart_lamp import (
-    DEFAULT_CONFIG_DEVICES_FILE,
-    DEFAULT_ENV_FILE,
-    DEFAULT_ROOT_DEVICES_FILE,
     SmartLampConfig,
     load_lamp_configs,
     save_lamp_config,
 )
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
-DEFAULT_SCENES_FILE = ROOT_DIR / "config" / "scenes.json"
+APP_DIR = get_app_dir()
+RESOURCE_DIR = get_resource_dir()
+
+DEFAULT_ROOT_DEVICES_FILE = APP_DIR / "devices.json"
+DEFAULT_CONFIG_DEVICES_FILE = APP_DIR / "config" / "devices.json"
+DEFAULT_ENV_FILE = APP_DIR / ".env"
+DEFAULT_SCENES_FILE = APP_DIR / "scenes_config.json"
+DEFAULT_LEGACY_SCENES_FILE = RESOURCE_DIR / "config" / "scenes.json"
+DEFAULT_GAME_PROFILES_FILE = APP_DIR / "game_profiles.json"
 
 DEFAULT_DEVICES_CONFIG: dict[str, Any] = {
     "smart_lamps": [],
@@ -51,59 +56,59 @@ DEFAULT_SCENES_CONFIG: dict[str, Any] = {
         {
             "id": "work_focus",
             "name": "Trabalho / Foco",
-            "description": "Lâmpadas em Branco Frio (80%), periféricos em branco neutro discreto e DualSense em standby.",
+            "description": "Lâmpadas em Branco Frio (80%), teclado/periféricos em branco neutro discreto e DualSense em standby.",
             "icon": "briefcase",
             "accent": "#e5e7eb",
             "actions": {
                 "smart_lamp": {"power": True, "mode": "white", "brightness": 800, "colour_temp": 900},
-                "tdagger_bora": {"power": True, "mode": "static", "color": "#f4f6fa", "brightness": 80},
-                "rgb_universal": {"power": True, "mode": "static", "color": "#f4f6fa", "brightness": 75},
-                "dualsense": {"preset": "off", "lightbar": "#ffffff"},
+                "tdagger_bora": {"power": True, "mode": "normalmente_ligado", "color": "#ffffff", "colorful": False, "brightness": 80},
+                "rgb_universal": {"power": True, "mode": "Full Lighted", "color": "#f4f6fa", "brightness": 75},
+                "dualsense": {"preset": "off", "lightbar": "#ffffff", "mic_led": "off", "player_led": True},
             },
         },
         {
             "id": "comfort_night",
             "name": "Conforto / Noturno",
-            "description": "Lâmpadas em Amarelo Quente (40%) e periféricos em âmbar suave para descanso visual.",
+            "description": "Lâmpadas em Amarelo Quente (40%), teclado/periféricos em âmbar suave e LEDs do DualSense apagados.",
             "icon": "moon",
             "accent": "#f59e0b",
             "actions": {
                 "smart_lamp": {"power": True, "mode": "white", "brightness": 400, "colour_temp": 100},
-                "tdagger_bora": {"power": True, "mode": "static", "color": "#ff8c2b", "brightness": 40},
-                "rgb_universal": {"power": True, "mode": "static", "color": "#ff8c2b", "brightness": 35},
-                "dualsense": {"preset": "off", "lightbar": "#ff7a1a"},
+                "tdagger_bora": {"power": True, "mode": "normalmente_ligado", "color": "#ff8000", "colorful": False, "brightness": 40},
+                "rgb_universal": {"power": True, "mode": "Full Lighted", "color": "#ff8c2b", "brightness": 35},
+                "dualsense": {"preset": "off", "lightbar": "#000000", "mic_led": "off", "player_led": False},
             },
         },
         {
             "id": "slide_rgb",
             "name": "Modo Slide / RGB",
-            "description": "Lâmpadas no modo dinâmico Slide (transição contínua de cores) e periféricos em Wave/Spectrum.",
+            "description": "Lâmpadas no modo dinâmico Slide (transição contínua de cores) e teclado/periféricos em Wave/Spectrum.",
             "icon": "sparkles",
             "accent": "#a855f7",
             "actions": {
                 "smart_lamp": {"power": True, "mode": "scene", "scene": "slide", "speed": 75, "brightness": 950},
-                "tdagger_bora": {"power": True, "mode": "wave", "color": "#2874cc", "brightness": 100, "speed": 50, "rainbow": True},
-                "rgb_universal": {"power": True, "mode": "wave", "speed": 70, "brightness": 100},
-                "dualsense": {"preset": "off", "lightbar": "#3291ff"},
+                "tdagger_bora": {"power": True, "mode": "grafico_ondulado", "color": "#0000ff", "colorful": True, "brightness": 100, "speed": 75},
+                "rgb_universal": {"power": True, "mode": "Wave", "color": "#3291ff", "speed": 70, "brightness": 100},
+                "dualsense": {"preset": "off", "lightbar": "#3291ff", "mic_led": "off", "player_led": True},
             },
         },
         {
             "id": "gaming_dualsense",
             "name": "Modo Jogo (DualSense)",
-            "description": "Iluminação ambiente reduzida, periféricos reativos e ativação dos gatilhos adaptáveis.",
+            "description": "Iluminação ambiente reduzida, teclado/periféricos em cor temática e gatilhos adaptáveis no DualSense.",
             "icon": "gamepad",
             "accent": "#3291ff",
             "actions": {
                 "smart_lamp": {"power": True, "mode": "colour", "color": "#1a3bff", "brightness": 250},
-                "tdagger_bora": {"power": True, "mode": "static", "color": "#2874cc", "brightness": 90},
-                "rgb_universal": {"power": True, "mode": "reactive", "color": "#3291ff", "brightness": 80, "speed": 65},
-                "dualsense": {"preset": "shooter", "lightbar": "#3291ff"},
+                "tdagger_bora": {"power": True, "mode": "normalmente_ligado", "color": "#0000ff", "colorful": False, "brightness": 90},
+                "rgb_universal": {"power": True, "mode": "Reactive", "color": "#3291ff", "brightness": 80, "speed": 65},
+                "dualsense": {"preset": "shooter", "lightbar": "#3291ff", "mic_led": "off", "player_led": True},
             },
         },
         {
             "id": "all_off",
             "name": "Apagar Tudo",
-            "description": "Desliga todas as lâmpadas smart, apaga LEDs dos periféricos e libera gatilhos do DualSense.",
+            "description": "Desliga todas as lâmpadas smart, apaga LEDs do teclado e periféricos e libera os gatilhos do DualSense.",
             "icon": "power",
             "accent": "#ef4444",
             "is_master_off": True,
@@ -111,10 +116,34 @@ DEFAULT_SCENES_CONFIG: dict[str, Any] = {
                 "smart_lamp": {"power": False},
                 "tdagger_bora": {"power": False},
                 "rgb_universal": {"power": False},
-                "dualsense": {"reset": True, "lightbar": "#000000"},
+                "dualsense": {"reset": True, "lightbar": "#000000", "mic_led": "off", "player_led": False},
             },
         },
     ]
+}
+
+DEFAULT_GAME_PROFILES_CONFIG: dict[str, Any] = {
+    "auto_mode": False,
+    "profiles": {
+        "RainbowSix.exe": {
+            "name": "Rainbow Six Siege",
+            "preset": "shooter",
+            "lightbar": "#3291ff",
+            "enabled": True,
+        },
+        "AlanWake2.exe": {
+            "name": "Alan Wake 2",
+            "preset": "heavy_shooter",
+            "lightbar": "#ef4444",
+            "enabled": True,
+        },
+        "PES2021.exe": {
+            "name": "eFootball PES 2021",
+            "preset": "racing",
+            "lightbar": "#34d399",
+            "enabled": True,
+        },
+    },
 }
 
 
@@ -129,7 +158,7 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
 
 
 class ConfigManager:
-    """Gerencia leitura e escrita segura de `config/devices.json` e `config/scenes.json`."""
+    """Gerencia leitura e escrita segura de `scenes_config.json`, `game_profiles.json` e `devices.json`."""
 
     def __init__(
         self,
@@ -137,11 +166,13 @@ class ConfigManager:
         devices_file: Path = DEFAULT_CONFIG_DEVICES_FILE,
         root_devices_file: Path = DEFAULT_ROOT_DEVICES_FILE,
         scenes_file: Path = DEFAULT_SCENES_FILE,
+        game_profiles_file: Path = DEFAULT_GAME_PROFILES_FILE,
         env_file: Path = DEFAULT_ENV_FILE,
     ) -> None:
         self.devices_file = devices_file
         self.root_devices_file = root_devices_file
         self.scenes_file = scenes_file
+        self.game_profiles_file = game_profiles_file
         self.env_file = env_file
         self._lock = threading.RLock()
 
@@ -206,15 +237,25 @@ class ConfigManager:
             save_lamp_config(lamp_cfg, devices_file=self.devices_file)
             return lamp_cfg
 
+    # ---------------- Cenas (`scenes_config.json`) ----------------
+
     def load_scenes(self) -> list[dict[str, Any]]:
         with self._lock:
             if not self.scenes_file.exists():
+                seed = deepcopy(DEFAULT_SCENES_CONFIG)
+                if DEFAULT_LEGACY_SCENES_FILE.exists():
+                    try:
+                        legacy = json.loads(DEFAULT_LEGACY_SCENES_FILE.read_text(encoding="utf-8"))
+                        if isinstance(legacy, dict) and isinstance(legacy.get("scenes"), list):
+                            seed = {"scenes": legacy["scenes"]}
+                    except Exception:
+                        pass
                 self.scenes_file.parent.mkdir(parents=True, exist_ok=True)
                 self.scenes_file.write_text(
-                    json.dumps(DEFAULT_SCENES_CONFIG, indent=2, ensure_ascii=False) + "\n",
+                    json.dumps(seed, indent=2, ensure_ascii=False) + "\n",
                     encoding="utf-8",
                 )
-                return deepcopy(DEFAULT_SCENES_CONFIG["scenes"])
+                return deepcopy(seed["scenes"])
 
             try:
                 raw = json.loads(self.scenes_file.read_text(encoding="utf-8"))
@@ -257,3 +298,94 @@ class ConfigManager:
                 return False
             self.save_scenes(filtered)
             return True
+
+    # ---------------- Perfis de Jogos DualSense (`game_profiles.json`) ----------------
+
+    def load_game_profiles(self) -> dict[str, Any]:
+        with self._lock:
+            if not self.game_profiles_file.exists():
+                self.game_profiles_file.parent.mkdir(parents=True, exist_ok=True)
+                self.game_profiles_file.write_text(
+                    json.dumps(DEFAULT_GAME_PROFILES_CONFIG, indent=2, ensure_ascii=False) + "\n",
+                    encoding="utf-8",
+                )
+                return deepcopy(DEFAULT_GAME_PROFILES_CONFIG)
+
+            try:
+                raw = json.loads(self.game_profiles_file.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    profiles = raw.get("profiles")
+                    return {
+                        "auto_mode": bool(raw.get("auto_mode", False)),
+                        "profiles": profiles if isinstance(profiles, dict) else {},
+                    }
+            except Exception:
+                pass
+            return deepcopy(DEFAULT_GAME_PROFILES_CONFIG)
+
+    def save_game_profiles(self, data: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            normalized = {
+                "auto_mode": bool(data.get("auto_mode", False)),
+                "profiles": dict(data.get("profiles") or {}),
+            }
+            self.game_profiles_file.parent.mkdir(parents=True, exist_ok=True)
+            self.game_profiles_file.write_text(
+                json.dumps(normalized, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            return normalized
+
+    def upsert_game_profile(
+        self,
+        *,
+        exe: str,
+        preset: str,
+        name: str = "",
+        lightbar: str | None = None,
+        controller_id: str | None = "all",
+        enabled: bool = True,
+    ) -> dict[str, Any]:
+        with self._lock:
+            clean_exe = Path(exe.strip()).name
+            if not clean_exe:
+                raise ValueError("Nome do executável (.exe) não pode ser vazio.")
+            if not clean_exe.lower().endswith(".exe"):
+                clean_exe = f"{clean_exe}.exe"
+
+            cfg = self.load_game_profiles()
+            profiles: dict[str, Any] = cfg["profiles"]
+            # Remove chave anterior com capitalização diferente
+            for existing_key in [k for k in profiles if k.lower() == clean_exe.lower() and k != clean_exe]:
+                profiles.pop(existing_key, None)
+
+            target_ctrl = str(controller_id or "all").strip() or "all"
+            entry = {
+                "name": name.strip() or Path(clean_exe).stem,
+                "preset": preset.strip().lower(),
+                "lightbar": lightbar.strip() if lightbar else None,
+                "controller_id": target_ctrl,
+                "enabled": bool(enabled),
+            }
+            profiles[clean_exe] = entry
+            self.save_game_profiles(cfg)
+            return {"exe": clean_exe, **entry}
+
+    def delete_game_profile(self, exe: str) -> bool:
+        with self._lock:
+            target = exe.strip().lower()
+            cfg = self.load_game_profiles()
+            profiles: dict[str, Any] = cfg["profiles"]
+            matched_keys = [k for k in profiles if k.lower() == target]
+            if not matched_keys:
+                return False
+            for k in matched_keys:
+                profiles.pop(k, None)
+            self.save_game_profiles(cfg)
+            return True
+
+    def set_dualsense_auto_mode(self, enabled: bool) -> dict[str, Any]:
+        with self._lock:
+            cfg = self.load_game_profiles()
+            cfg["auto_mode"] = bool(enabled)
+            return self.save_game_profiles(cfg)

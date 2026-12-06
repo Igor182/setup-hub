@@ -15,8 +15,9 @@
         },
         "tdagger_bora": {
           "power": true,
-          "mode": "static",
-          "color": "#f4f6fa",
+          "mode": "normalmente_ligado",
+          "color": "#ffffff",
+          "colorful": false,
           "brightness": 80
         },
         "rgb_universal": {
@@ -27,14 +28,16 @@
         },
         "dualsense": {
           "preset": "off",
-          "lightbar": "#ffffff"
+          "lightbar": "#ffffff",
+          "mic_led": "off",
+          "player_led": true
         }
       }
     },
     {
       "id": "comfort_night",
       "name": "Conforto / Noturno",
-      "description": "Lâmpadas em Amarelo Quente (40%) e teclado/periféricos em âmbar suave para descanso visual.",
+      "description": "Lâmpadas em Amarelo Quente (40%), teclado/periféricos em âmbar suave e LEDs do DualSense apagados.",
       "icon": "moon",
       "accent": "#f59e0b",
       "actions": {
@@ -46,8 +49,9 @@
         },
         "tdagger_bora": {
           "power": true,
-          "mode": "static",
-          "color": "#ff8c2b",
+          "mode": "normalmente_ligado",
+          "color": "#ff8000",
+          "colorful": false,
           "brightness": 40
         },
         "rgb_universal": {
@@ -58,7 +62,9 @@
         },
         "dualsense": {
           "preset": "off",
-          "lightbar": "#ff7a1a"
+          "lightbar": "#000000",
+          "mic_led": "off",
+          "player_led": false
         }
       }
     },
@@ -78,11 +84,11 @@
         },
         "tdagger_bora": {
           "power": true,
-          "mode": "wave",
-          "color": "#2874cc",
+          "mode": "grafico_ondulado",
+          "color": "#0000ff",
+          "colorful": true,
           "brightness": 100,
-          "speed": 50,
-          "rainbow": true
+          "speed": 75
         },
         "rgb_universal": {
           "power": true,
@@ -92,7 +98,9 @@
         },
         "dualsense": {
           "preset": "off",
-          "lightbar": "#3291ff"
+          "lightbar": "#3291ff",
+          "mic_led": "off",
+          "player_led": true
         }
       }
     },
@@ -111,8 +119,9 @@
         },
         "tdagger_bora": {
           "power": true,
-          "mode": "static",
-          "color": "#2874cc",
+          "mode": "normalmente_ligado",
+          "color": "#0000ff",
+          "colorful": false,
           "brightness": 90
         },
         "rgb_universal": {
@@ -124,7 +133,9 @@
         },
         "dualsense": {
           "preset": "shooter",
-          "lightbar": "#3291ff"
+          "lightbar": "#3291ff",
+          "mic_led": "off",
+          "player_led": true
         }
       }
     },
@@ -147,7 +158,9 @@
         },
         "dualsense": {
           "reset": true,
-          "lightbar": "#000000"
+          "lightbar": "#000000",
+          "mic_led": "off",
+          "player_led": false
         }
       }
     }

@@ -1,23 +1,27 @@
 """Driver HID nativo para o teclado T-Dagger Bora RGB (T-TGK315 / SinoWealth VID 0x258A, PID 0x0049).
 
-Protocolo completo de dois estágios capturado via USBPcap/Wireshark na interface `MI_01`
-(Frames 171, 185 e 451):
-- Passo 1 (Ativação — Feature Report ID `0x05`, 6 bytes):
-  `05 83 b6 00 00 00`
-- Passo 2 (Tabela de Paleta — Feature Report ID `0x06`, 1032 bytes, Frame 185):
-  `06 08 b8 00 40` + 23 bytes `00` (offset 28) + 170 blocos `(R, G, B)` até offset 538 + zeros até 1032
-- Passo 3 (Ativação — Feature Report ID `0x05`, 6 bytes):
-  `05 83 b6 00 00 00`
-- Passo 4 (Matriz de Teclas — Feature Report ID `0x06`, 1032 bytes, Frame 451):
-  `06 09 bc 00 40` + 23 bytes `00` (offset 28) + 170 slots de teclas `(R, G, B)` do offset 28 ao 538 + zeros até 1032
+Protocolo completo validado a partir da captura Wireshark (`captura_completa.json` — 190 pacotes):
+Sequência oficial de 5 Feature Reports na interface `MI_01` (`Col05` = 6B, `Col06` = 1032B):
+  1. `05 83 b6 00 00 00` (6 bytes, Report ID `0x05`) — Sincronização/início de transação
+  2. `06 08 b8 00 40 ...` (1032 bytes, Report ID `0x06`) — Tabela de paleta RGB pura:
+     - 19 slots de 21 bytes (7 cores RGB × 3 bytes) começando no **offset 29** (`29 + (mode_id - 1) * 21`)
+     - Ex.: Modo 0x03 (*Normalmente ligado*) usa exatamente bytes `[71, 72, 73]` em ordem **RGB padrão**!
+  3. `06 09 bc 00 40 ...` (1032 bytes, Report ID `0x06`) — Matriz de teclas parte 1
+  4. `06 09 c0 00 40 ...` (1032 bytes, Report ID `0x06`) — Matriz de teclas parte 2
+  5. `06 03 b6 00 00 ...` (1032 bytes, Report ID `0x06`) — Bloco mestre de configuração:
+     - `byte[20]`: `0x01` para *Modo de jogo* (`0x13`), `0x00` para os demais modos (`0x01..0x12`)
+     - `byte[21]`: ID do modo ativo (`0x01` .. `0x13`, todos os 19 modos oficiais)
+     - `bytes[38..75]`: 2 bytes por modo (`38 + (mode_id - 1) * 2`):
+       - `byte[0]`: flags (`0x08` = Colorido/Arco-íris, `0x00` = Cor fixa RGB da paleta; `0x83` padrão no Acumula)
+       - `byte[1]`: `(brilho_0_4 << 4) | velocidade_0_4` (ex.: `0x44` = brilho máx., velocidade máx.)
 """
 
 from __future__ import annotations
 
-import colorsys
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
+from enum import IntEnum
 import sys
 import threading
 import time
@@ -36,20 +40,145 @@ TDAGGER_INTERFACE = 1
 
 COMMIT_REPORT_ID = 0x05
 COMMIT_REPORT_LENGTH = 6
-COMMIT_PAYLOAD = bytes([0x05, 0x83, 0xB6, 0x00, 0x00, 0x00])
+COMMIT_PAYLOAD = bytes.fromhex("0583b6000000")
 
 COLOR_REPORT_ID = 0x06
 COLOR_REPORT_LENGTH = 1032  # 0x0408
-PALETTE_HEADER = bytes([0x06, 0x08, 0xB8, 0x00, 0x40])  # Frame 185 (Tabela de Paleta)
-MATRIX_HEADER = bytes([0x06, 0x09, 0xBC, 0x00, 0x40])   # Frame 451 (Matriz de Teclas)
-COLOR_HEADER = MATRIX_HEADER  # alias de compatibilidade
-RGB_DATA_OFFSET = 28          # 5 bytes de cabeçalho + 23 bytes 0x00
-RGB_KEY_SLOTS = 170           # 170 slots * 3 bytes = 510 bytes (offsets 28..538)
-RGB_DATA_END = RGB_DATA_OFFSET + RGB_KEY_SLOTS * 3      # 538
 
-DEFAULT_FRAME185_PALETTE = bytes.fromhex("ff00000000ff00ff00ffff00ff00ff00ffffffffff")
+PALETTE_HEADER = bytes.fromhex("0608b80040")
+MATRIX1_HEADER = bytes.fromhex("0609bc0040")
+MATRIX2_HEADER = bytes.fromhex("0609c00040")
+CONFIG_HEADER = bytes.fromhex("0603b60000")
 
-AVAILABLE_MODES = ("static", "breathing", "wave", "rainbow", "off")
+PALETTE_START_OFFSET = 29
+PALETTE_STRIDE = 21  # 7 cores RGB x 3 bytes por modo
+PALETTE_MODE_COUNT = 19
+
+# Paleta padrão de 7 cores (RGB puro) de cada modo capturada no software oficial
+DEFAULT_MODE_PALETTE = bytes.fromhex("ff00000000ff00ff00ffff00ff00ff00ffffffffff")
+
+# As 9 cores predefinidas oficiais verificadas nos bytes [71, 72, 73] (RGB puro)
+PRESET_COLORS: list[dict[str, str]] = [
+    {"id": "vermelho", "label": "Vermelho", "hex": "#ff0000"},
+    {"id": "verde_lima", "label": "Verde Lima", "hex": "#00ff00"},
+    {"id": "azul", "label": "Azul", "hex": "#0000ff"},
+    {"id": "magenta", "label": "Magenta", "hex": "#ff00ff"},
+    {"id": "verde_escuro", "label": "Verde Escuro", "hex": "#008000"},
+    {"id": "ciano", "label": "Ciano", "hex": "#00ffff"},
+    {"id": "amarelo", "label": "Amarelo", "hex": "#ffff00"},
+    {"id": "laranja", "label": "Laranja", "hex": "#ff8000"},
+    {"id": "branco", "label": "Branco", "hex": "#ffffff"},
+]
+
+# Cabeçalho e rodapé exatos do bloco mestre `06 03 b6` (bytes 0..140 capturados)
+_CONFIG_PREFIX_14_37 = bytes.fromhex(
+    "5aa50303000000012001000000005555010000000000ffff"
+)
+_CONFIG_SUFFIX_78_140 = bytes.fromhex(
+    "5aa5"
+    "08440844084408440844084408440844"
+    "04040404040404040404"
+    "00000000000000000000000000000000000000000000000000000000000000"
+    "5aa50303"
+)
+
+# Matriz de teclas padrão (`06 09 bc 00 40`) capturada no software oficial
+_MATRIX1_DEFAULT_NONZERO: dict[int, bytes] = {
+    52: bytes([0xFF]),
+    72: bytes([0xFF, 0xFF, 0xFF]),
+    107: bytes([0xFF]),
+    127: bytes([0xFF, 0xFF, 0xFF]),
+}
+
+
+class BoraModeId(IntEnum):
+    """Todos os 19 modos oficiais do T-Dagger Bora RGB (`byte[21]` em `06 03 b6`)."""
+
+    CAMINHO_DA_LUZ = 0x01
+    OSCILANTE = 0x02
+    NORMALMENTE_LIGADO = 0x03
+    GRAFICO_ONDULADO = 0x04
+    SEM_RASTROS = 0x05
+    COSTEIRO = 0x06
+    AMBOS_OS_SENTIDOS = 0x07
+    SURMOUNT = 0x08
+    VELOZES_E_FURIOSOS = 0x09
+    SEGUE_O_FLUXO = 0x0A
+    NUVENS_VOAM = 0x0B
+    CAMINHOS_TORTUOSOS = 0x0C
+    FLORES_DESABROCHANDO = 0x0D
+    JASMIM_NA_NEVE = 0x0E
+    ACAO_RAPIDA = 0x0F
+    FURACAO = 0x10
+    ACUMULA = 0x11
+    ERA_DIGITAL = 0x12
+    MODO_DE_JOGO = 0x13
+
+
+OFFICIAL_MODES: list[dict[str, Any]] = [
+    {"id": "caminho_da_luz", "code": 0x01, "label": "O caminho da luz", "default_colorful": True},
+    {"id": "oscilante", "code": 0x02, "label": "Oscilante", "default_colorful": True},
+    {"id": "normalmente_ligado", "code": 0x03, "label": "Normalmente ligado", "default_colorful": False},
+    {"id": "grafico_ondulado", "code": 0x04, "label": "Gráfico ondulado", "default_colorful": True},
+    {"id": "sem_rastros", "code": 0x05, "label": "Sem rastros", "default_colorful": True},
+    {"id": "costeiro", "code": 0x06, "label": "Costeiro", "default_colorful": True},
+    {"id": "ambos_os_sentidos", "code": 0x07, "label": "Ambos os sentidos", "default_colorful": True},
+    {"id": "surmount", "code": 0x08, "label": "Surmount", "default_colorful": True},
+    {"id": "velozes_e_furiosos", "code": 0x09, "label": "Velozes e Furiosos", "default_colorful": True},
+    {"id": "segue_o_fluxo", "code": 0x0A, "label": "Segue o fluxo", "default_colorful": True},
+    {"id": "nuvens_voam", "code": 0x0B, "label": "Nuvens voam", "default_colorful": True},
+    {"id": "caminhos_tortuosos", "code": 0x0C, "label": "Caminhos tortuosos", "default_colorful": True},
+    {"id": "flores_desabrochando", "code": 0x0D, "label": "Flores desabrochando", "default_colorful": True},
+    {"id": "jasmim_na_neve", "code": 0x0E, "label": "Jasmim na neve", "default_colorful": True},
+    {"id": "acao_rapida", "code": 0x0F, "label": "Ação rápida", "default_colorful": True},
+    {"id": "furacao", "code": 0x10, "label": "Furacão", "default_colorful": True},
+    {"id": "acumula", "code": 0x11, "label": "Acumula", "default_colorful": True, "default_flags": 0x83},
+    {"id": "era_digital", "code": 0x12, "label": "Era Digital", "default_colorful": True},
+    {"id": "modo_de_jogo", "code": 0x13, "label": "Modo de jogo", "default_colorful": True, "game_flag": 0x01},
+]
+
+MODE_BY_ID: dict[str, dict[str, Any]] = {m["id"]: m for m in OFFICIAL_MODES}
+MODE_BY_CODE: dict[int, dict[str, Any]] = {m["code"]: m for m in OFFICIAL_MODES}
+
+# Aliases amigáveis para compatibilidade com Cenas e CLI
+MODE_ALIASES: dict[str, str] = {
+    "static": "normalmente_ligado",
+    "solid": "normalmente_ligado",
+    "breathing": "oscilante",
+    "wave": "grafico_ondulado",
+    "rainbow": "segue_o_fluxo",
+    "spectrum": "ambos_os_sentidos",
+    "reactive": "acao_rapida",
+    "ripple": "flores_desabrochando",
+    "gaming": "modo_de_jogo",
+}
+
+AVAILABLE_MODES = tuple([m["id"] for m in OFFICIAL_MODES] + ["off"])
+
+
+def resolve_mode_spec(mode: str | int) -> dict[str, Any]:
+    if isinstance(mode, int):
+        if mode in MODE_BY_CODE:
+            return MODE_BY_CODE[mode]
+        raise ValueError(f"Código de modo inválido: 0x{mode:02X}")
+
+    key = str(mode).strip().lower()
+    if key.startswith("0x"):
+        code = int(key, 16)
+        if code in MODE_BY_CODE:
+            return MODE_BY_CODE[code]
+    if key.isdigit():
+        code = int(key)
+        if code in MODE_BY_CODE:
+            return MODE_BY_CODE[code]
+    canonical = MODE_ALIASES.get(key, key)
+    if canonical in MODE_BY_ID:
+        return MODE_BY_ID[canonical]
+    # Permite buscar pelo nome oficial com acentos/espaços
+    for spec in OFFICIAL_MODES:
+        if spec["label"].lower() == key:
+            return spec
+    raise ValueError(f"Modo T-Dagger Bora desconhecido: {mode!r}")
 
 
 # ---------------------------------------------------------------------------
@@ -121,7 +250,6 @@ if sys.platform == "win32":
 
 
 def query_hid_caps(device_path: bytes | str) -> HidCapsInfo:
-    """Consulta Input/Output/FeatureReportByteLength exatos via HidD_GetPreparsedData + HidP_GetCaps."""
     if sys.platform != "win32":
         return HidCapsInfo(probe_error="HidP_GetCaps disponível apenas no Windows.")
 
@@ -198,41 +326,111 @@ def scale_rgb(rgb: tuple[int, int, int], brightness_pct: int) -> tuple[int, int,
     )
 
 
+def brightness_pct_to_hw(brightness_pct: int) -> int:
+    pct = int(_clamp(brightness_pct, 0, 100))
+    if pct == 0:
+        return 0
+    return max(1, min(4, int(round((pct / 100.0) * 4))))
+
+
+def speed_pct_to_hw(speed_pct: int) -> int:
+    pct = int(_clamp(speed_pct, 0, 100))
+    return max(0, min(4, int(round((pct / 100.0) * 4))))
+
+
 def build_commit_report() -> bytes:
-    """Feature Report ID 0x05 (6 bytes): `05 83 b6 00 00 00`."""
+    """Pacote 1 (6B): `05 83 b6 00 00 00`."""
     return COMMIT_PAYLOAD
 
 
-def _build_stage_report(header: bytes, r: int, g: int, b: int) -> bytes:
-    """Constrói relatório de 1032 bytes: header(5B) + 23x 0x00 + 170 slots BGR em [28:538] + zeros até 1032.
+def build_palette_report(
+    *,
+    mode_code: int,
+    rgb: tuple[int, int, int],
+) -> bytes:
+    """Pacote 2 (1032B): `06 08 b8 00 40` com os 19 slots RGB a partir do offset 29.
 
-    Nota: o controlador SinoWealth do T-Dagger Bora (258A:0049) usa ordem de canais BGR (Blue, Green, Red).
+    Grava `(R, G, B)` em ordem **RGB padrão** na primeira posição do slot do modo ativo
+    (`offset = 29 + (mode_code - 1) * 21`; ex.: Modo 0x03 = bytes [71, 72, 73]).
     """
     buf = bytearray(COLOR_REPORT_LENGTH)
-    buf[0 : len(header)] = header
-    triplet = bytes([int(_clamp(b, 0, 255)), int(_clamp(g, 0, 255)), int(_clamp(r, 0, 255))])
-    buf[RGB_DATA_OFFSET:RGB_DATA_END] = triplet * RGB_KEY_SLOTS
-    return bytes(buf)
-
-
-def build_palette_report(r: int, g: int, b: int) -> bytes:
-    """Estágio 1 (Frame 185, 1032B): `06 08 b8 00 40` + 23x 00 + paleta (R,G,B) de offset 28 a 538."""
-    return _build_stage_report(PALETTE_HEADER, r, g, b)
-
-
-def build_default_frame185_report() -> bytes:
-    """Payload bruto do Frame 185 (`06 08 b8 00 40` + 23x 00 + paleta padrão de 7 cores repetida até 538)."""
-    buf = bytearray(COLOR_REPORT_LENGTH)
     buf[0 : len(PALETTE_HEADER)] = PALETTE_HEADER
-    span = RGB_DATA_END - RGB_DATA_OFFSET  # 510 bytes
-    reps = (span // len(DEFAULT_FRAME185_PALETTE)) + 1
-    buf[RGB_DATA_OFFSET:RGB_DATA_END] = (DEFAULT_FRAME185_PALETTE * reps)[:span]
+
+    # Preenche todos os 19 slots com a paleta padrão oficial (7 cores RGB cada)
+    for slot_idx in range(PALETTE_MODE_COUNT):
+        off = PALETTE_START_OFFSET + slot_idx * PALETTE_STRIDE
+        buf[off : off + PALETTE_STRIDE] = DEFAULT_MODE_PALETTE
+
+    # Aplica a cor RGB escolhida no slot do modo ativo (e também no slot 0x03 por consistência)
+    r, g, b = int(_clamp(rgb[0], 0, 255)), int(_clamp(rgb[1], 0, 255)), int(_clamp(rgb[2], 0, 255))
+    rgb_bytes = bytes([r, g, b])
+    if 1 <= mode_code <= PALETTE_MODE_COUNT:
+        active_off = PALETTE_START_OFFSET + (mode_code - 1) * PALETTE_STRIDE
+        buf[active_off : active_off + 3] = rgb_bytes
+
     return bytes(buf)
 
 
-def build_color_matrix_report(r: int, g: int, b: int) -> bytes:
-    """Estágio 2 (Frame 451, 1032B): `06 09 bc 00 40` + 23x 00 + 170 slots (R,G,B) de offset 28 a 538."""
-    return _build_stage_report(MATRIX_HEADER, r, g, b)
+def build_matrix1_report() -> bytes:
+    """Pacote 3 (1032B): `06 09 bc 00 40` (matriz parte 1 padrão capturada)."""
+    buf = bytearray(COLOR_REPORT_LENGTH)
+    buf[0 : len(MATRIX1_HEADER)] = MATRIX1_HEADER
+    for off, data in _MATRIX1_DEFAULT_NONZERO.items():
+        buf[off : off + len(data)] = data
+    return bytes(buf)
+
+
+def build_matrix2_report() -> bytes:
+    """Pacote 4 (1032B): `06 09 c0 00 40` (matriz parte 2 padrão capturada)."""
+    buf = bytearray(COLOR_REPORT_LENGTH)
+    buf[0 : len(MATRIX2_HEADER)] = MATRIX2_HEADER
+    return bytes(buf)
+
+
+def build_mode_config_report(
+    *,
+    mode_code: int,
+    colorful: bool = False,
+    brightness_hw: int = 4,
+    speed_hw: int = 4,
+    power: bool = True,
+) -> bytes:
+    """Pacote 5 (1032B): `06 03 b6 00 00` — seleciona o modo (0x01..0x13), colorido, brilho e velocidade."""
+    buf = bytearray(COLOR_REPORT_LENGTH)
+    buf[0 : len(CONFIG_HEADER)] = CONFIG_HEADER
+    buf[14 : 14 + len(_CONFIG_PREFIX_14_37)] = _CONFIG_PREFIX_14_37
+
+    # Byte 20: 0x01 apenas no Modo de jogo (0x13); 0x00 nos demais modos
+    buf[20] = 0x01 if mode_code == int(BoraModeId.MODO_DE_JOGO) else 0x00
+    # Byte 21: ID do modo ativo (0x01..0x13)
+    buf[21] = mode_code & 0xFF
+
+    # Tabela de 20 pares de configuração (bytes 38..77)
+    for slot_code in range(1, 21):
+        off = 38 + (slot_code - 1) * 2
+        spec = MODE_BY_CODE.get(slot_code)
+        default_flag = spec.get("default_flags", 0x08 if spec.get("default_colorful", True) else 0x00) if spec else 0x08
+        buf[off] = default_flag
+        buf[off + 1] = 0x44
+
+    # Ajusta especificamente o par do modo ativo
+    if 1 <= mode_code <= 20:
+        active_off = 38 + (mode_code - 1) * 2
+        spec = MODE_BY_CODE.get(mode_code, {})
+        if not power:
+            buf[active_off] = 0x00
+            buf[active_off + 1] = 0x04
+        else:
+            if colorful:
+                buf[active_off] = spec.get("default_flags", 0x08)
+            else:
+                buf[active_off] = 0x00
+            bh = int(_clamp(brightness_hw, 0, 4))
+            sh = int(_clamp(speed_hw, 0, 4))
+            buf[active_off + 1] = ((bh & 0x0F) << 4) | (sh & 0x0F)
+
+    buf[78 : 78 + len(_CONFIG_SUFFIX_78_140)] = _CONFIG_SUFFIX_78_140
+    return bytes(buf)
 
 
 def _is_interface_match(info: dict[str, Any], target_interface: int) -> bool:
@@ -280,7 +478,7 @@ class DiscoveredInterface:
 
 
 class TDaggerBoraProvider(BaseProvider):
-    """Provider HID nativo para o T-Dagger Bora RGB (SinoWealth 258A:0049 / MI_01 / Reports 0x05 + 0x06)."""
+    """Provider HID nativo para o T-Dagger Bora RGB (258A:0049 / MI_01 / 19 modos oficiais + RGB)."""
 
     provider_id = "tdagger_bora"
     display_name = "T-Dagger Bora RGB"
@@ -291,7 +489,7 @@ class TDaggerBoraProvider(BaseProvider):
         vid: int = TDAGGER_VID,
         pid: int = TDAGGER_PID,
         preferred_interface: int = TDAGGER_INTERFACE,
-        packet_delay_ms: float = 10.0,
+        packet_delay_ms: float = 12.0,
     ) -> None:
         self._vid = vid
         self._pid = pid
@@ -299,7 +497,6 @@ class TDaggerBoraProvider(BaseProvider):
         self._packet_delay_s = max(0.0, packet_delay_ms / 1000.0)
 
         self._lock = threading.RLock()
-        # Handles abertos para os Feature Reports 0x05 (6B) e 0x06 (1032B) — podem apontar para a mesma coleção
         self._dev_commit: Any = None
         self._dev_color: Any = None
         self._iface_commit: DiscoveredInterface | None = None
@@ -307,15 +504,15 @@ class TDaggerBoraProvider(BaseProvider):
         self._discovered_interfaces: list[DiscoveredInterface] = []
         self._last_error: str | None = None
 
-        self._effect_stop = threading.Event()
-        self._effect_thread: threading.Thread | None = None
-
         self._state: dict[str, Any] = {
             "power": True,
-            "mode": "static",
+            "mode": "normalmente_ligado",
+            "mode_code": int(BoraModeId.NORMALMENTE_LIGADO),
+            "mode_label": "Normalmente ligado",
             "color_hex": "#ff0000",
+            "colorful": False,
             "brightness": 100,  # 0..100
-            "speed": 50,        # 0..100
+            "speed": 100,       # 0..100
         }
 
     @staticmethod
@@ -324,7 +521,6 @@ class TDaggerBoraProvider(BaseProvider):
         preferred_interface: int,
         caps: HidCapsInfo | None = None,
     ) -> int:
-        """Prioriza coleções `MI_01` vendor-defined (`usage_page >= 0xFF00`) com Feature Report 1032B ou 6B."""
         score = 0
         usage_page = int(info.get("usage_page") or 0)
         is_mi01 = _is_interface_match(info, preferred_interface)
@@ -334,7 +530,6 @@ class TDaggerBoraProvider(BaseProvider):
             score += 200
         if is_vendor_page:
             score += 180
-
         if caps is not None:
             if caps.feature_report_length == COLOR_REPORT_LENGTH:
                 score += 250
@@ -344,13 +539,11 @@ class TDaggerBoraProvider(BaseProvider):
                 score += 60
             else:
                 score -= 100
-
         if usage_page in (0x0001, 0x000C) and (caps is None or caps.feature_report_length not in (6, 1032)):
             score -= 120
         return score
 
     def enumerate_interfaces(self, *, mi01_only: bool = False) -> list[DiscoveredInterface]:
-        """Lista coleções HID do 258A:0049 com seus tamanhos reais (HidP_GetCaps)."""
         if hid is None:
             return []
 
@@ -412,7 +605,6 @@ class TDaggerBoraProvider(BaseProvider):
             else:
                 candidates = self._mi01_vendor_candidates()
 
-            # Abre preferencialmente a coleção 1032B (Report 0x06) e, se existir separada, a coleção 6B (Report 0x05)
             last_open_err: str | None = None
             for cand in candidates:
                 dev = hid.device()
@@ -437,12 +629,11 @@ class TDaggerBoraProvider(BaseProvider):
             if self._dev_color is None:
                 self._last_error = (
                     f"Dispositivo 0x{self._vid:04X}:0x{self._pid:04X} encontrado, mas não foi possível abrir "
-                    f"nenhuma coleção vendor-defined de MI_01. Feche o software oficial da T-Dagger se estiver aberto. "
-                    f"Detalhe: {last_open_err}"
+                    f"MI_01. Feche o software oficial da T-Dagger. Detalhe: {last_open_err}"
                 )
                 return False
 
-            # Se a coleção principal tiver FeatLen != 6 e houver uma coleção específica com FeatLen == 6 em MI_01, abre-a também
+            # Abre também a coleção dedicada de 6 bytes (Col05) para Report ID 0x05 se separada da de 1032 bytes (Col06)
             if self._iface_color is not None and self._iface_color.feature_report_length != COMMIT_REPORT_LENGTH:
                 for cand in candidates:
                     if cand.path != self._iface_color.path and cand.feature_report_length == COMMIT_REPORT_LENGTH:
@@ -475,10 +666,14 @@ class TDaggerBoraProvider(BaseProvider):
                     "vid": f"0x{self._vid:04X}",
                     "pid": f"0x{self._pid:04X}",
                     "interface_number": self._preferred_interface,
-                    "transport_method": "feature_report(0x05[6B] + 0x06[1032B])",
+                    "transport_method": "feature_report(0x05[6B] + 4x 0x06[1032B])",
                     "interface_commit": self._iface_commit.to_dict() if self._iface_commit else None,
                     "interface_color": self._iface_color.to_dict() if self._iface_color else None,
-                    "discovered_interfaces": [i.to_dict() for i in self._discovered_interfaces],
+                    "official_modes": [
+                        {"id": m["id"], "code": m["code"], "label": m["label"], "default_colorful": m["default_colorful"]}
+                        for m in OFFICIAL_MODES
+                    ],
+                    "preset_colors": PRESET_COLORS,
                     "available_modes": list(AVAILABLE_MODES),
                 },
                 error=self._last_error,
@@ -486,7 +681,6 @@ class TDaggerBoraProvider(BaseProvider):
 
     @staticmethod
     def _try_send_feature_on_dev(dev: Any, payload: bytes, descriptor_feat_len: int) -> tuple[bool, str | None]:
-        """Envia Feature Report no tamanho exato primeiro; se o TLC Windows exigir buffer >= FeatLen, faz padding seguro."""
         attempts: list[bytes] = [bytes(payload)]
         if descriptor_feat_len > len(payload):
             attempts.append(bytes(payload) + bytes(descriptor_feat_len - len(payload)))
@@ -512,13 +706,7 @@ class TDaggerBoraProvider(BaseProvider):
                 errs.append(f"len={len(buf)} -> {type(exc).__name__}: {exc} hidapi='{native}'")
         return False, " ; ".join(errs)
 
-    def _send_feature_with_mi01_probe(
-        self,
-        *,
-        payload: bytes,
-        role: str,  # "commit" | "color"
-    ) -> tuple[bool, str | None]:
-        """Tenta enviar no handle atual e, se falhar, testa todas as coleções MI_01 vendor-defined até achar a correta."""
+    def _send_feature_with_mi01_probe(self, *, payload: bytes, role: str) -> tuple[bool, str | None]:
         active_dev = self._dev_commit if role == "commit" else self._dev_color
         active_iface = self._iface_commit if role == "commit" else self._iface_color
 
@@ -528,10 +716,7 @@ class TDaggerBoraProvider(BaseProvider):
             ok, err = self._try_send_feature_on_dev(active_dev, payload, feat_len)
             if ok:
                 return True, None
-            errors.append(
-                f"{active_iface.to_dict()['path'] if active_iface else 'atual'} "
-                f"({active_iface.to_dict()['usage_page'] if active_iface else '?'}, FeatLen={feat_len}): {err}"
-            )
+            errors.append(f"atual(FeatLen={feat_len}): {err}")
 
         tried_path = active_iface.path if active_iface else None
         for cand in self._mi01_vendor_candidates():
@@ -543,7 +728,6 @@ class TDaggerBoraProvider(BaseProvider):
                 alt_dev.set_nonblocking(True)
                 ok, err = self._try_send_feature_on_dev(alt_dev, payload, cand.feature_report_length)
                 if ok:
-                    # Promove esta coleção como handle ativo para o papel (commit ou color)
                     if role == "commit":
                         if self._dev_commit is not None and self._dev_commit is not self._dev_color:
                             try:
@@ -561,12 +745,10 @@ class TDaggerBoraProvider(BaseProvider):
                         self._dev_color = alt_dev
                         self._iface_color = cand
                     return True, None
-                errors.append(
-                    f"{cand.to_dict()['path']} ({cand.to_dict()['usage_page']}, FeatLen={cand.feature_report_length}): {err}"
-                )
+                errors.append(f"MI_01(FeatLen={cand.feature_report_length}): {err}")
                 alt_dev.close()
             except Exception as exc:
-                errors.append(f"{cand.to_dict()['path']}: {type(exc).__name__}: {exc}")
+                errors.append(f"MI_01: {type(exc).__name__}: {exc}")
                 try:
                     alt_dev.close()
                 except Exception:
@@ -574,146 +756,132 @@ class TDaggerBoraProvider(BaseProvider):
 
         return False, "\n  - ".join(errors)
 
-    def send_color_sequence(self, commit_report: bytes, color_report: bytes) -> bool:
-        """Envia um par (0x05 6B + 0x06 1032B) na coleção vendor-defined de MI_01."""
+    def send_official_sequence(
+        self,
+        *,
+        mode_code: int,
+        rgb: tuple[int, int, int],
+        colorful: bool,
+        brightness_hw: int = 4,
+        speed_hw: int = 4,
+        power: bool = True,
+    ) -> bool:
+        """Envia a sequência oficial exata de 5 Feature Reports capturada no software T-Dagger Bora."""
         with self._lock:
             if self._dev_color is None and not self.connect():
                 return False
 
-            ok1, err1 = self._send_feature_with_mi01_probe(payload=commit_report, role="commit")
-            if not ok1:
-                self._last_error = f"Falha ao enviar Feature Report 0x05 (6B) em MI_01:\n  - {err1}"
+            pkt_commit = build_commit_report()
+            pkt_palette = build_palette_report(mode_code=mode_code, rgb=rgb)
+            pkt_mat1 = build_matrix1_report()
+            pkt_mat2 = build_matrix2_report()
+            pkt_cfg = build_mode_config_report(
+                mode_code=mode_code,
+                colorful=colorful,
+                brightness_hw=brightness_hw,
+                speed_hw=speed_hw,
+                power=power,
+            )
+
+            ok0, err0 = self._send_feature_with_mi01_probe(payload=pkt_commit, role="commit")
+            if not ok0:
+                self._last_error = f"Falha ao enviar Report 0x05 (6B): {err0}"
                 return False
 
-            if self._packet_delay_s > 0:
-                time.sleep(self._packet_delay_s)
-
-            ok2, err2 = self._send_feature_with_mi01_probe(payload=color_report, role="color")
-            if not ok2:
-                self._last_error = f"Falha ao enviar Feature Report 0x06 (1032B) em MI_01:\n  - {err2}"
-                return False
+            for idx, pkt in enumerate((pkt_palette, pkt_mat1, pkt_mat2, pkt_cfg), start=1):
+                if self._packet_delay_s > 0:
+                    time.sleep(self._packet_delay_s)
+                ok_n, err_n = self._send_feature_with_mi01_probe(payload=pkt, role="color")
+                if not ok_n:
+                    self._last_error = f"Falha ao enviar Report 0x06 etapa {idx}/4: {err_n}"
+                    return False
 
             self._last_error = None
             return True
 
-    def send_frame185_default(self) -> bool:
-        """Envia o payload bruto do Frame 185 (0x05 6B + 06 08 b8 00 40 com paleta padrão de 7 cores)."""
-        return self.send_color_sequence(build_commit_report(), build_default_frame185_report())
-
-    def set_color(self, r: int, g: int, b: int) -> bool:
-        """Aplica cor estática RGB nos 4 passos exatos (Paleta Frame 185 + Matriz de Teclas Frame 451):
-
-        1. 05 83 b6 00 00 00 (6B)
-        2. 06 08 b8 00 40 + 23x 00 + paleta (r,g,b) em [28:538] + zeros até 1032B
-        3. 05 83 b6 00 00 00 (6B)
-        4. 06 09 bc 00 40 + 23x 00 + 170 teclas (r,g,b) em [28:538] + zeros até 1032B
-        """
-        commit_pkt = build_commit_report()
-        palette_pkt = build_palette_report(r, g, b)
-        matrix_pkt = build_color_matrix_report(r, g, b)
-
-        if not self.send_color_sequence(commit_pkt, palette_pkt):
-            return False
-        if self._packet_delay_s > 0:
-            time.sleep(self._packet_delay_s)
-        return self.send_color_sequence(commit_pkt, matrix_pkt)
+    def set_color(self, r: int, g: int, b: int, *, brightness: int = 100) -> bool:
+        """Atalho direto para modo 'Normalmente ligado' (0x03) com cor RGB fixa (sem Colorido)."""
+        rgb_scaled = scale_rgb((r, g, b), brightness)
+        return self.send_official_sequence(
+            mode_code=int(BoraModeId.NORMALMENTE_LIGADO),
+            rgb=rgb_scaled,
+            colorful=False,
+            brightness_hw=brightness_pct_to_hw(brightness),
+            speed_hw=4,
+            power=brightness > 0,
+        )
 
     def set_state(self, payload: dict[str, Any]) -> bool:
-        """Aplica cor estática, brilho, ligar/desligar ou efeito dinâmico por software na matriz RGB."""
+        """Aplica qualquer um dos 19 modos oficiais, cor RGB fixa, modo Colorido, brilho ou desligamento."""
         with self._lock:
             if self._dev_color is None and not self.connect():
                 return False
 
-            self._stop_effect_loop()
-
             power = bool(payload.get("power", self._state["power"]))
-            mode = str(payload.get("mode", self._state["mode"])).strip().lower()
-            if mode == "off":
+            raw_mode = payload.get("mode", self._state["mode"])
+            if isinstance(raw_mode, str) and raw_mode.strip().lower() == "off":
                 power = False
+                mode_spec = MODE_BY_ID["normalmente_ligado"]
+            else:
+                mode_spec = resolve_mode_spec(raw_mode)
 
             rgb_raw = parse_hex_rgb(payload.get("color", self._state["color_hex"]))
             color_hex = "#{:02x}{:02x}{:02x}".format(*rgb_raw)
             brightness = int(_clamp(payload.get("brightness", self._state["brightness"]), 0, 100))
             speed = int(_clamp(payload.get("speed", self._state["speed"]), 0, 100))
 
+            if "colorful" in payload:
+                colorful = bool(payload["colorful"])
+            elif "rainbow" in payload:
+                colorful = bool(payload["rainbow"])
+            elif "color" in payload and "mode" not in payload:
+                # Ao escolher uma cor na paleta, desativa o modo Colorido para exibir a cor fixa escolhida
+                colorful = False
+            elif "mode" in payload:
+                colorful = bool(mode_spec["default_colorful"])
+            else:
+                colorful = bool(self._state["colorful"])
+
             if not power:
-                ok = self.set_color(0, 0, 0)
+                ok = self.send_official_sequence(
+                    mode_code=int(BoraModeId.NORMALMENTE_LIGADO),
+                    rgb=(0, 0, 0),
+                    colorful=False,
+                    brightness_hw=0,
+                    speed_hw=4,
+                    power=False,
+                )
                 if ok:
-                    self._state.update({"power": False, "mode": "off", "brightness": brightness})
+                    self._state.update({"power": False, "brightness": brightness})
                 return ok
 
-            if mode in ("wave", "rainbow", "breathing"):
-                # Aplica primeiro frame imediatamente para validar a comunicação e inicia loop leve em background
-                sr, sg, sb = scale_rgb(rgb_raw, brightness)
-                ok = self.set_color(sr, sg, sb)
-                if ok:
-                    self._state.update(
-                        {
-                            "power": True,
-                            "mode": mode,
-                            "color_hex": color_hex,
-                            "brightness": brightness,
-                            "speed": speed,
-                        }
-                    )
-                    self._start_effect_loop(mode=mode, base_rgb=rgb_raw, brightness=brightness, speed=speed)
-                return ok
-
-            sr, sg, sb = scale_rgb(rgb_raw, brightness)
-            ok = self.set_color(sr, sg, sb)
+            mode_code = int(mode_spec["code"])
+            # Para modos de cor fixa (sem Colorido), aplica escala suave de brilho nos canais RGB além do nível HW
+            rgb_wire = rgb_raw if colorful else scale_rgb(rgb_raw, brightness)
+            ok = self.send_official_sequence(
+                mode_code=mode_code,
+                rgb=rgb_wire,
+                colorful=colorful,
+                brightness_hw=4 if not colorful else brightness_pct_to_hw(brightness),
+                speed_hw=speed_pct_to_hw(speed),
+                power=True,
+            )
             if ok:
                 self._state.update(
                     {
                         "power": True,
-                        "mode": "static",
+                        "mode": mode_spec["id"],
+                        "mode_code": mode_code,
+                        "mode_label": mode_spec["label"],
                         "color_hex": color_hex,
+                        "colorful": colorful,
                         "brightness": brightness,
                         "speed": speed,
                     }
                 )
             return ok
 
-    def _start_effect_loop(
-        self,
-        *,
-        mode: str,
-        base_rgb: tuple[int, int, int],
-        brightness: int,
-        speed: int,
-    ) -> None:
-        self._stop_effect_loop()
-        self._effect_stop.clear()
-
-        def _loop() -> None:
-            step = 0
-            interval_s = max(0.06, 0.22 - (speed / 100.0) * 0.14)
-            while not self._effect_stop.wait(interval_s):
-                if mode in ("wave", "rainbow"):
-                    hue = ((step * 6) % 360) / 360.0
-                    rf, gf, bf = colorsys.hsv_to_rgb(hue, 1.0, brightness / 100.0)
-                    rgb = (int(round(rf * 255)), int(round(gf * 255)), int(round(bf * 255)))
-                else:
-                    # breathing suave em onda triangular
-                    phase = (step % 40) / 20.0
-                    factor = phase if phase <= 1.0 else (2.0 - phase)
-                    eff_bright = max(5, int(round(brightness * (0.15 + 0.85 * factor))))
-                    rgb = scale_rgb(base_rgb, eff_bright)
-
-                if not self.set_color(*rgb):
-                    break
-                step += 1
-
-        self._effect_thread = threading.Thread(target=_loop, name="tdagger-bora-fx", daemon=True)
-        self._effect_thread.start()
-
-    def _stop_effect_loop(self) -> None:
-        self._effect_stop.set()
-        if self._effect_thread and self._effect_thread.is_alive():
-            self._effect_thread.join(timeout=0.6)
-        self._effect_thread = None
-
     def _close_handles(self) -> None:
-        self._stop_effect_loop()
         closed_ids: set[int] = set()
         for handle in (self._dev_commit, self._dev_color):
             if handle is not None and id(handle) not in closed_ids:

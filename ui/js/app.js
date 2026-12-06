@@ -15,13 +15,18 @@ const SWATCHES = [
 const state = {
   tab: "scenes",
   selectedLampId: "all",
+  selectedDualSenseId: "all",
+  selectedOpenRgbIndex: 0,
   lampSubMode: null,
   autostart: false,
   scannedLamps: [],
+  runningProcesses: [],
+  editingSceneId: null,
   snapshot: {
     providers: {},
     scenes: [],
     active_scene_id: null,
+    game_profiles: { auto_mode: false, active_game: null, profiles: [] },
     config: {},
   },
 };
@@ -30,6 +35,117 @@ const state = {
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+const clamp255 = (v) => Math.max(0, Math.min(255, Number.isFinite(Number(v)) ? Math.round(Number(v)) : 0));
+
+function hexToRgb(hex) {
+  const clean = String(hex || "#ffffff").trim().replace(/^#/, "");
+  if (clean.length !== 6) return { r: 255, g: 255, b: 255 };
+  return {
+    r: parseInt(clean.slice(0, 2), 16) || 0,
+    g: parseInt(clean.slice(2, 4), 16) || 0,
+    b: parseInt(clean.slice(4, 6), 16) || 0,
+  };
+}
+
+function rgbToHex(r, g, b) {
+  const toHex = (n) => clamp255(n).toString(16).padStart(2, "0");
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+function renderColorControl({ prefix, label, colorHex, presets, disabled = false, badge = "" }) {
+  const { r, g, b } = hexToRgb(colorHex);
+  const disAttr = disabled ? "disabled" : "";
+  return `
+    <div class="field ${disabled ? "disabled" : ""}">
+      <div class="field-head">
+        <span class="field-label">${esc(label)}</span>
+        <span id="${prefix}-color-val" class="field-val mono">${esc(colorHex.toUpperCase())}${badge ? ` · ${esc(badge)}` : ""}</span>
+      </div>
+      <div class="color-row">
+        <div class="color-input-wrap">
+          <input id="${prefix}-color-picker" type="color" value="${esc(colorHex)}" ${disAttr} />
+        </div>
+        <div class="rgb-inputs">
+          <label class="rgb-channel" title="Canal Vermelho (0–255)">
+            <span>R</span>
+            <input id="${prefix}-rgb-r" type="number" min="0" max="255" step="1" value="${r}" ${disAttr} />
+          </label>
+          <label class="rgb-channel" title="Canal Verde (0–255)">
+            <span>G</span>
+            <input id="${prefix}-rgb-g" type="number" min="0" max="255" step="1" value="${g}" ${disAttr} />
+          </label>
+          <label class="rgb-channel" title="Canal Azul (0–255)">
+            <span>B</span>
+            <input id="${prefix}-rgb-b" type="number" min="0" max="255" step="1" value="${b}" ${disAttr} />
+          </label>
+        </div>
+      </div>
+      <div class="swatches" style="margin-top:4px">
+        ${presets.map((c) => `<button type="button" class="swatch" style="background:${esc(c.hex)}" data-${prefix}-swatch="${esc(c.hex)}" title="${esc(c.label)} (${esc(c.hex)})" ${disAttr}></button>`).join("")}
+      </div>
+    </div>
+  `;
+}
+
+function bindColorControl({ prefix, onLiveChange, onCommit }) {
+  const picker = $(`#${prefix}-color-picker`);
+  const inpR = $(`#${prefix}-rgb-r`);
+  const inpG = $(`#${prefix}-rgb-g`);
+  const inpB = $(`#${prefix}-rgb-b`);
+  const labelEl = $(`#${prefix}-color-val`);
+
+  const syncUi = (hex) => {
+    const { r, g, b } = hexToRgb(hex);
+    if (picker) picker.value = hex;
+    if (inpR && document.activeElement !== inpR) inpR.value = String(r);
+    if (inpG && document.activeElement !== inpG) inpG.value = String(g);
+    if (inpB && document.activeElement !== inpB) inpB.value = String(b);
+    if (labelEl) {
+      const suffix = labelEl.textContent.includes(" · ") ? " · " + labelEl.textContent.split(" · ").slice(1).join(" · ") : "";
+      labelEl.textContent = hex.toUpperCase() + suffix;
+    }
+  };
+
+  if (picker) {
+    picker.oninput = () => {
+      syncUi(picker.value);
+      onLiveChange(picker.value);
+    };
+    picker.onchange = () => {
+      syncUi(picker.value);
+      onCommit(picker.value);
+    };
+  }
+
+  const handleRgbInput = (commit) => {
+    const hex = rgbToHex(inpR?.value ?? 0, inpG?.value ?? 0, inpB?.value ?? 0);
+    if (picker) picker.value = hex;
+    if (labelEl) {
+      const suffix = labelEl.textContent.includes(" · ") ? " · " + labelEl.textContent.split(" · ").slice(1).join(" · ") : "";
+      labelEl.textContent = hex.toUpperCase() + suffix;
+    }
+    if (commit) onCommit(hex);
+    else onLiveChange(hex);
+  };
+
+  [inpR, inpG, inpB].forEach((inp) => {
+    if (!inp) return;
+    inp.oninput = () => handleRgbInput(false);
+    inp.onchange = () => {
+      inp.value = String(clamp255(inp.value));
+      handleRgbInput(true);
+    };
+  });
+
+  $$(`[data-${prefix}-swatch]`).forEach((btn) => {
+    btn.onclick = () => {
+      const hex = btn.getAttribute(`data-${prefix}-swatch`);
+      if (!hex) return;
+      syncUi(hex);
+      onCommit(hex);
+    };
+  });
+}
 
 function toast(message, kind = "info") {
   const host = $("#toast-host");
@@ -125,16 +241,23 @@ function renderScenesView() {
 
       <div class="grid-2">
         ${scenes.map((s) => `
-          <button class="scene-card ${activeId === s.id ? "active" : ""}" data-apply-scene="${esc(s.id)}">
-            <div class="scene-card-top">
-              <div class="scene-icon-badge" style="color:${esc(s.accent || "#3291ff")}">${sceneIconSvg(s.icon)}</div>
-              <span class="dot ${activeId === s.id ? "brand" : ""}"></span>
-            </div>
-            <div class="scene-name">${esc(s.name)}</div>
-            <div class="scene-desc">${esc(s.description)}</div>
-          </button>
+          <div class="scene-card-wrap">
+            <button class="scene-card ${activeId === s.id ? "active" : ""}" data-apply-scene="${esc(s.id)}">
+              <div class="scene-card-top" style="padding-right:34px">
+                <div class="scene-icon-badge" style="color:${esc(s.accent || "#3291ff")}">${sceneIconSvg(s.icon)}</div>
+                <span class="dot ${activeId === s.id ? "brand" : ""}"></span>
+              </div>
+              <div class="scene-name">${esc(s.name)}</div>
+              <div class="scene-desc">${esc(s.description)}</div>
+            </button>
+            <button type="button" class="scene-edit-btn" data-edit-scene="${esc(s.id)}" title="Editar cena ${esc(s.name)}" aria-label="Editar cena ${esc(s.name)}">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>
+            </button>
+          </div>
         `).join("")}
       </div>
+
+      ${renderSceneEditorModal()}
 
       <div class="card" style="margin-top:16px">
         <div class="card-header">
@@ -161,6 +284,207 @@ function renderScenesView() {
           }).join("")}
         </div>
       </div>
+    </div>
+  `;
+}
+
+function renderSceneEditorModal() {
+  if (!state.editingSceneId) return "";
+  const scene = (state.snapshot.scenes || []).find((s) => s.id === state.editingSceneId);
+  if (!scene) return "";
+
+  const actions = scene.actions || {};
+  const lamp = actions.smart_lamp || { power: true, mode: "white", brightness: 800, colour_temp: 900 };
+  const bora = actions.tdagger_bora || { power: true, mode: "normalmente_ligado", color: "#ffffff", colorful: false, brightness: 80 };
+  const openrgb = actions.rgb_universal || { power: true, mode: "Full Lighted", color: "#3291ff", brightness: 80 };
+  const ds = actions.dualsense || { preset: "off", lightbar: "#3291ff" };
+
+  let lampModeKey = "white_cool";
+  if (lamp.mode === "colour" || lamp.mode === "color") lampModeKey = "colour";
+  else if (lamp.mode === "scene" || lamp.mode === "slide") lampModeKey = "slide";
+  else if (lamp.mode === "white") {
+    const t = Number(lamp.colour_temp ?? 500);
+    lampModeKey = t < 350 ? "white_warm" : t > 650 ? "white_cool" : "white_neutral";
+  }
+
+  const openrgbDevs = (state.snapshot.providers.rgb_universal?.state?.devices || []).filter((d) => d.source === "openrgb");
+  const openrgbModes = openrgbDevs[0]?.modes_meta?.length
+    ? openrgbDevs[0].modes_meta.map((m) => m.name)
+    : ["Full Lighted", "Breathing", "Rainbow", "Wave", "Go Without Trace", "Reactive", "Flash", "Off"];
+  if (openrgb.mode && !openrgbModes.includes(openrgb.mode)) {
+    openrgbModes.unshift(openrgb.mode);
+  }
+
+  const dsPresets = state.snapshot.providers.dualsense?.state?.presets || {
+    off: "Desligado / Normal",
+    rigid: "Rígido / Resistência",
+    shooter: "Gatilho de Arma / Tiro",
+    heavy_shooter: "Tiro Pesado / Shotgun",
+    machine_gun: "Metralhadora / Vibração",
+    racing: "Corrida",
+    bow: "Arco / Resistência Dupla",
+  };
+
+  const dsControllers = state.snapshot.providers.dualsense?.state?.controllers || [];
+  const dsTargetId = ds.controller_id || "all";
+  const dsTargetKnown = dsTargetId === "all" || dsControllers.some((c) => c.controller_id === dsTargetId);
+
+  const boraModes = state.snapshot.providers.tdagger_bora?.state?.official_modes?.length
+    ? state.snapshot.providers.tdagger_bora.state.official_modes
+    : BORA_FALLBACK_MODES;
+
+  return `
+    <div id="scene-editor-backdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Editar Cena">
+      <form id="form-scene-editor" class="modal-dialog">
+        <div class="modal-header">
+          <div>
+            <div class="card-title">Editar Cena: ${esc(scene.name)}</div>
+            <div class="card-subtitle">Salvo em <span class="mono">scenes_config.json</span> e sincronizado com a bandeja do Windows.</div>
+          </div>
+          <button type="button" id="btn-close-scene-modal" class="btn btn-sm">Fechar</button>
+        </div>
+
+        <div class="modal-body">
+          <div class="grid-2">
+            <div class="field">
+              <label class="field-label">Nome da Cena</label>
+              <input id="ed-scene-name" type="text" value="${esc(scene.name)}" required />
+            </div>
+            <div class="field">
+              <label class="field-label">Descrição</label>
+              <input id="ed-scene-desc" type="text" value="${esc(scene.description || "")}" />
+            </div>
+          </div>
+
+          <div class="modal-section">
+            <div class="modal-section-head">
+              <span>Lâmpadas Smart (Tuya LAN)</span>
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:500">
+                <input id="ed-lamp-power" type="checkbox" ${lamp.power !== false ? "checked" : ""} /> Ligada
+              </label>
+            </div>
+            <div class="grid-3">
+              <div class="field">
+                <label class="field-label">Modo</label>
+                <select id="ed-lamp-mode">
+                  <option value="white_cool" ${lampModeKey === "white_cool" ? "selected" : ""}>Branco Frio</option>
+                  <option value="white_neutral" ${lampModeKey === "white_neutral" ? "selected" : ""}>Branco Neutro</option>
+                  <option value="white_warm" ${lampModeKey === "white_warm" ? "selected" : ""}>Amarelo Quente</option>
+                  <option value="colour" ${lampModeKey === "colour" ? "selected" : ""}>Cor Estática (RGB)</option>
+                  <option value="slide" ${lampModeKey === "slide" ? "selected" : ""}>Modo Slide / Dinâmico</option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="field-label">Cor RGB</label>
+                <div class="color-input-wrap" style="width:100%"><input id="ed-lamp-color" type="color" value="${esc(lamp.color || "#3291ff")}" /></div>
+              </div>
+              <div class="field">
+                <label class="field-label">Brilho (10–1000)</label>
+                <input id="ed-lamp-bright" type="number" min="10" max="1000" step="10" value="${Number(lamp.brightness ?? 800)}" />
+              </div>
+            </div>
+          </div>
+
+          <div class="modal-section">
+            <div class="modal-section-head">
+              <span>T-Dagger Bora RGB</span>
+              <div style="display:inline-flex;align-items:center;gap:12px;font-size:12px;font-weight:500">
+                <label style="display:inline-flex;align-items:center;gap:5px"><input id="ed-bora-colorful" type="checkbox" ${bora.colorful ? "checked" : ""} /> Colorido</label>
+                <label style="display:inline-flex;align-items:center;gap:5px"><input id="ed-bora-power" type="checkbox" ${bora.power !== false ? "checked" : ""} /> Ligado</label>
+              </div>
+            </div>
+            <div class="grid-3">
+              <div class="field">
+                <label class="field-label">Modo</label>
+                <select id="ed-bora-mode">
+                  ${boraModes.map((m) => `<option value="${esc(m.id)}" ${bora.mode === m.id ? "selected" : ""}>${esc(m.label)}</option>`).join("")}
+                </select>
+              </div>
+              <div class="field">
+                <label class="field-label">Cor RGB</label>
+                <div class="color-input-wrap" style="width:100%"><input id="ed-bora-color" type="color" value="${esc(bora.color || "#ffffff")}" /></div>
+              </div>
+              <div class="field">
+                <label class="field-label">Brilho (0–100%)</label>
+                <input id="ed-bora-bright" type="number" min="0" max="100" step="5" value="${Number(bora.brightness ?? 80)}" />
+              </div>
+            </div>
+          </div>
+
+          <div class="modal-section">
+            <div class="modal-section-head">
+              <span>Periféricos OpenRGB</span>
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:500">
+                <input id="ed-rgb-power" type="checkbox" ${openrgb.power !== false ? "checked" : ""} /> Ligado
+              </label>
+            </div>
+            <div class="grid-3">
+              <div class="field">
+                <label class="field-label">Modo</label>
+                <select id="ed-rgb-mode">
+                  ${openrgbModes.map((m) => `<option value="${esc(m)}" ${openrgb.mode === m ? "selected" : ""}>${esc(m)}</option>`).join("")}
+                </select>
+              </div>
+              <div class="field">
+                <label class="field-label">Cor RGB</label>
+                <div class="color-input-wrap" style="width:100%"><input id="ed-rgb-color" type="color" value="${esc(openrgb.color || "#3291ff")}" /></div>
+              </div>
+              <div class="field">
+                <label class="field-label">Brilho (0–100%)</label>
+                <input id="ed-rgb-bright" type="number" min="0" max="100" step="5" value="${Number(openrgb.brightness ?? 80)}" />
+              </div>
+            </div>
+          </div>
+
+          <div class="modal-section">
+            <div class="modal-section-head"><span>Sony DualSense</span></div>
+            <div class="grid-3">
+              <div class="field">
+                <label class="field-label">Controle Alvo</label>
+                <select id="ed-ds-controller">
+                  <option value="all" ${dsTargetId === "all" ? "selected" : ""}>Todos os Controles</option>
+                  ${dsControllers.map((c) => `
+                    <option value="${esc(c.controller_id)}" ${dsTargetId === c.controller_id ? "selected" : ""}>${esc(c.name)} (${esc(c.connection_type || c.transport?.toUpperCase() || "")})</option>
+                  `).join("")}
+                  ${!dsTargetKnown ? `<option value="${esc(dsTargetId)}" selected>${esc(dsTargetId)} (offline)</option>` : ""}
+                </select>
+              </div>
+              <div class="field">
+                <label class="field-label">Preset de Gatilhos (L2/R2)</label>
+                <select id="ed-ds-preset">
+                  ${Object.entries(dsPresets).map(([k, lbl]) => `<option value="${esc(k)}" ${(ds.preset || "off") === k ? "selected" : ""}>${esc(lbl)}</option>`).join("")}
+                </select>
+              </div>
+              <div class="field">
+                <label class="field-label">Cor da Lightbar (<span class="mono">#000000</span> = apagada)</label>
+                <div class="color-input-wrap" style="width:100%"><input id="ed-ds-lightbar" type="color" value="${esc(ds.lightbar || "#3291ff")}" /></div>
+              </div>
+            </div>
+            <div class="grid-2" style="margin-top:10px">
+              <div class="field">
+                <label class="field-label">LED Inferior (Jogador)</label>
+                <select id="ed-ds-player-led">
+                  <option value="true" ${ds.player_led !== false && ds.player_leds_mask !== 0 ? "selected" : ""}>Ligado (Padrão do Jogador)</option>
+                  <option value="false" ${ds.player_led === false || ds.player_leds_mask === 0 ? "selected" : ""}>Desligado (0x00 — Apagado)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="field-label">LED do Microfone (Mute)</label>
+                <select id="ed-ds-mic-led">
+                  <option value="off" ${(ds.mic_led || "off") === "off" ? "selected" : ""}>Desligado (0x00)</option>
+                  <option value="on" ${ds.mic_led === "on" || ds.mic_led === 1 ? "selected" : ""}>Ligado (0x01)</option>
+                  <option value="pulse" ${ds.mic_led === "pulse" || ds.mic_led === 2 ? "selected" : ""}>Pulsando (0x02)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="btn-cancel-scene-modal" class="btn">Cancelar</button>
+          <button type="submit" class="btn btn-brand">Salvar Alterações</button>
+        </div>
+      </form>
     </div>
   `;
 }
@@ -291,21 +615,58 @@ function renderSmartLampView() {
   `;
 }
 
+const BORA_FALLBACK_MODES = [
+  { id: "caminho_da_luz", code: 1, label: "O caminho da luz" },
+  { id: "oscilante", code: 2, label: "Oscilante" },
+  { id: "normalmente_ligado", code: 3, label: "Normalmente ligado" },
+  { id: "grafico_ondulado", code: 4, label: "Gráfico ondulado" },
+  { id: "sem_rastros", code: 5, label: "Sem rastros" },
+  { id: "costeiro", code: 6, label: "Costeiro" },
+  { id: "ambos_os_sentidos", code: 7, label: "Ambos os sentidos" },
+  { id: "surmount", code: 8, label: "Surmount" },
+  { id: "velozes_e_furiosos", code: 9, label: "Velozes e Furiosos" },
+  { id: "segue_o_fluxo", code: 10, label: "Segue o fluxo" },
+  { id: "nuvens_voam", code: 11, label: "Nuvens voam" },
+  { id: "caminhos_tortuosos", code: 12, label: "Caminhos tortuosos" },
+  { id: "flores_desabrochando", code: 13, label: "Flores desabrochando" },
+  { id: "jasmim_na_neve", code: 14, label: "Jasmim na neve" },
+  { id: "acao_rapida", code: 15, label: "Ação rápida" },
+  { id: "furacao", code: 16, label: "Furacão" },
+  { id: "acumula", code: 17, label: "Acumula" },
+  { id: "era_digital", code: 18, label: "Era Digital" },
+  { id: "modo_de_jogo", code: 19, label: "Modo de jogo" },
+];
+
+const BORA_PRESET_COLORS = [
+  { label: "Vermelho", hex: "#ff0000" },
+  { label: "Verde Lima", hex: "#00ff00" },
+  { label: "Azul", hex: "#0000ff" },
+  { label: "Magenta", hex: "#ff00ff" },
+  { label: "Verde Escuro", hex: "#008000" },
+  { label: "Ciano", hex: "#00ffff" },
+  { label: "Amarelo", hex: "#ffff00" },
+  { label: "Laranja", hex: "#ff8000" },
+  { label: "Branco", hex: "#ffffff" },
+];
+
 function renderBoraView() {
   const p = state.snapshot.providers.tdagger_bora || { connected: false, state: {} };
   const s = p.state || {};
   const power = Boolean(s.power);
-  const mode = s.mode || "static";
-  const colorHex = s.color_hex || "#3291ff";
+  const mode = s.mode || "normalmente_ligado";
+  const colorHex = s.color_hex || "#ff0000";
+  const colorful = Boolean(s.colorful);
   const brightness = Number(s.brightness ?? 100);
-  const speed = Number(s.speed ?? 50);
+  const speed = Number(s.speed ?? 100);
+  const modesList = s.official_modes?.length ? s.official_modes : BORA_FALLBACK_MODES;
+  const presets = s.preset_colors?.length ? s.preset_colors : BORA_PRESET_COLORS;
 
   return `
     <div class="page-wrap">
       <div class="page-header">
         <div>
           <h1 class="page-title">T-Dagger Bora RGB</h1>
-          <p class="page-desc">Driver nativo SinoWealth HID (VID 0x258A · PID 0x0049 · Interface MI_01 · canal BGR).</p>
+          <p class="page-desc">Driver nativo SinoWealth HID (VID 0x258A · PID 0x0049 · MI_01 · 19 modos oficiais + RGB puro).</p>
         </div>
         <button class="btn btn-sm" id="btn-reconnect-bora">Reconectar HID</button>
       </div>
@@ -314,7 +675,7 @@ function renderBoraView() {
         <div class="card-header">
           <div>
             <div class="card-title">Iluminação do Teclado</div>
-            <div class="card-subtitle">${p.connected ? "Conectado via USB HID (Reports 0x05 + 0x06)" : esc(p.error || "Teclado desconectado")}</div>
+            <div class="card-subtitle">${p.connected ? `Conectado · ${esc(s.mode_label || mode)}` : esc(p.error || "Teclado desconectado")}</div>
           </div>
           <button id="bora-power-switch" class="switch ${power ? "checked" : ""}" role="switch" aria-checked="${power}">
             <span class="switch-thumb"></span>
@@ -322,48 +683,51 @@ function renderBoraView() {
         </div>
 
         <div class="stack">
-          <div class="field">
-            <div class="field-head"><span class="field-label">Modo de Efeito</span></div>
-            <select id="bora-mode-select">
-              <option value="static" ${mode === "static" ? "selected" : ""}>Cor Estática</option>
-              <option value="breathing" ${mode === "breathing" ? "selected" : ""}>Respiração</option>
-              <option value="wave" ${mode === "wave" || mode === "rainbow" ? "selected" : ""}>Wave / Arco-íris Contínuo</option>
-            </select>
-          </div>
-
-          <div class="field">
-            <div class="field-head">
-              <span class="field-label">Cor</span>
-              <span id="bora-color-val" class="field-val mono">${esc(colorHex)}</span>
+          <div class="grid-2" style="align-items:end">
+            <div class="field">
+              <div class="field-head"><span class="field-label">Modo de Iluminação (19 modos oficiais)</span></div>
+              <select id="bora-mode-select">
+                ${modesList.map((m) => `
+                  <option value="${esc(m.id)}" ${mode === m.id ? "selected" : ""}>${String(m.code).padStart(2, "0")} — ${esc(m.label)}</option>
+                `).join("")}
+              </select>
             </div>
-            <div class="color-row">
-              <div class="color-input-wrap"><input id="bora-color-picker" type="color" value="${esc(colorHex)}" /></div>
-              <div class="swatches">
-                ${SWATCHES.map((c) => `<button class="swatch" style="background:${c}" data-bora-swatch="${c}" title="${c}"></button>`).join("")}
-              </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:7px 12px;border-radius:8px;background:var(--muted);border:1px solid var(--border);height:35px">
+              <span style="font-size:12.5px;font-weight:500">Colorido (Arco-íris)</span>
+              <button id="bora-colorful-switch" class="switch ${colorful ? "checked" : ""}" role="switch" aria-checked="${colorful}">
+                <span class="switch-thumb"></span>
+              </button>
             </div>
           </div>
 
-          <div class="field">
-            <div class="field-head">
-              <span class="field-label">Brilho</span>
-              <span id="bora-bright-val" class="field-val mono">${brightness}%</span>
-            </div>
-            <input id="bora-bright-slider" type="range" min="0" max="100" step="5" value="${brightness}" />
-          </div>
+          ${renderColorControl({
+            prefix: "bora",
+            label: "Cor RGB (Seletor livre + R/G/B + 9 predefinidas)",
+            colorHex,
+            presets,
+          })}
 
-          ${mode !== "static" ? `
+          <div class="grid-2">
             <div class="field">
               <div class="field-head">
-                <span class="field-label">Velocidade</span>
+                <span class="field-label">Brilho</span>
+                <span id="bora-bright-val" class="field-val mono">${brightness}%</span>
+              </div>
+              <input id="bora-bright-slider" type="range" min="0" max="100" step="5" value="${brightness}" />
+            </div>
+
+            <div class="field">
+              <div class="field-head">
+                <span class="field-label">Velocidade do Efeito</span>
                 <span id="bora-speed-val" class="field-val mono">${speed}%</span>
               </div>
-              <input id="bora-speed-slider" type="range" min="10" max="100" step="5" value="${speed}" />
+              <input id="bora-speed-slider" type="range" min="0" max="100" step="25" value="${speed}" />
             </div>
-          ` : ""}
+          </div>
 
           <div class="hint-box">
-            Dica: mantenha o teclado configurado no modo <strong>"Normalmente ligado"</strong> (sem a opção Colorido) e feche o software oficial da T-Dagger para controle imediato pelo Setup Hub.
+            Clique em qualquer uma das 9 cores predefinidas ou no seletor para aplicar cor fixa instantaneamente, ou alterne <strong>Colorido (Arco-íris)</strong> nos efeitos dinâmicos.
           </div>
         </div>
       </div>
@@ -419,9 +783,28 @@ function renderTriggerCard(side, label, effect) {
   `;
 }
 
-function renderDualSenseView() {
+function getDualSenseContext() {
   const p = state.snapshot.providers.dualsense || { connected: false, connection_type: "disconnected", state: {} };
   const s = p.state || {};
+  const controllers = s.controllers || [];
+  if (state.selectedDualSenseId !== "all" && !controllers.some((c) => c.controller_id === state.selectedDualSenseId)) {
+    state.selectedDualSenseId = "all";
+  }
+  const selectedCtrl = state.selectedDualSenseId === "all"
+    ? null
+    : controllers.find((c) => c.controller_id === state.selectedDualSenseId) || null;
+  const active = selectedCtrl || controllers[0] || s;
+  return { p, s, controllers, selectedCtrl, active };
+}
+
+function formatDualSenseControllerLabel(controllerId, controllers) {
+  if (!controllerId || controllerId === "all") return "Todos os Controles";
+  const found = (controllers || []).find((c) => c.controller_id === controllerId);
+  return found ? found.name : controllerId;
+}
+
+function renderDualSenseView() {
+  const { p, s, controllers, selectedCtrl, active } = getDualSenseContext();
   const presets = s.presets || {
     off: "Desligado / Normal",
     rigid: "Rígido / Resistência",
@@ -431,17 +814,29 @@ function renderDualSenseView() {
     racing: "Corrida",
     bow: "Arco / Resistência Dupla",
   };
-  const battery = s.battery;
-  const lightbar = s.lightbar || "#3291ff";
+  const battery = active.battery;
+  const lightbar = active.lightbar || "#3291ff";
+  const playerLedOn = active.player_led !== false && active.player_leds_mask !== 0;
+  const playerMask = Number(active.player_leds_mask ?? (selectedCtrl?.default_player_leds_mask ?? 0x04));
+  const defaultOnMask = Number(selectedCtrl?.default_player_leds_mask ?? 0x04);
+  const micLedMode = active.mic_led || "off";
+  const maskHex = `0x${playerMask.toString(16).padStart(2, "0").toUpperCase()}`;
+  const slotLabel = selectedCtrl ? `Jogador ${selectedCtrl.slot}` : "Padrão do Jogador";
+  const powerOffLabel = selectedCtrl ? `Desligar ${selectedCtrl.name}` : controllers.length > 1 ? "Desligar Todos" : "Desligar Controle";
+  const subtitleText = !p.connected
+    ? "Nenhum controle conectado — ligue via Bluetooth ou cabo USB"
+    : selectedCtrl
+      ? `${selectedCtrl.name} · ${selectedCtrl.connection_type || selectedCtrl.transport?.toUpperCase()}${selectedCtrl.bt_mac ? ` · ${selectedCtrl.bt_mac}` : ""}`
+      : `${controllers.length} controle(s) conectado(s) — alterando todos simultaneamente`;
 
   return `
     <div class="page-wrap">
       <div class="page-header">
         <div>
           <h1 class="page-title">Sony DualSense</h1>
-          <p class="page-desc">Gatilhos adaptáveis (L2/R2) e Lightbar via HID compartilhado não exclusivo (Bluetooth e USB).</p>
+          <p class="page-desc">Controle independente para múltiplos DualSense (gatilhos L2/R2, Lightbar, LEDs e Bluetooth).</p>
         </div>
-        <div style="display:flex;align-items:center;gap:10px">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
           ${battery ? `
             <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted-fg)">
               <div class="battery-bar ${battery.charging ? "charging" : ""}">
@@ -450,39 +845,63 @@ function renderDualSenseView() {
               <span class="mono">${battery.percent}%</span>
             </div>
           ` : ""}
+          ${selectedCtrl ? `<button class="btn btn-sm" id="btn-ds-rename" title="Renomear ${esc(selectedCtrl.name)}">Renomear</button>` : ""}
           <button class="btn btn-sm" id="btn-ds-reset">Resetar Gatilhos</button>
+          <button class="btn btn-sm btn-danger" id="btn-ds-poweroff" title="Desconecta via Bluetooth apenas o controle selecionado (ou todos)">${esc(powerOffLabel)}</button>
           <button class="btn btn-sm" id="btn-reconnect-ds">Detectar</button>
         </div>
+      </div>
+
+      <div class="pill-bar" id="ds-controller-selector" style="margin-bottom:14px">
+        <button type="button" class="pill-btn ${state.selectedDualSenseId === "all" ? "active" : ""}" data-select-ds="all">
+          <span class="dot ${controllers.length ? "brand" : ""}"></span>
+          Todos os Controles (${controllers.length})
+        </button>
+        ${controllers.map((c) => {
+          const lbColor = c.lightbar || "#3291ff";
+          const batTxt = c.battery_percent != null ? ` (${c.battery_percent}%)` : "";
+          const connTag = (c.connection_type || c.transport || "").toUpperCase() === "BLUETOOTH" ? "BT" : "USB";
+          return `
+            <button type="button" class="pill-btn ${state.selectedDualSenseId === c.controller_id ? "active" : ""}" data-select-ds="${esc(c.controller_id)}">
+              <span class="ds-ctrl-dot" style="background:${esc(lbColor)};color:${esc(lbColor)}" title="Lightbar ${esc(lbColor)}"></span>
+              <span>${esc(c.name)}${esc(batTxt)}</span>
+              <span class="ds-ctrl-badge">${esc(connTag)}</span>
+            </button>
+          `;
+        }).join("")}
       </div>
 
       <div class="card">
         <div class="card-header">
           <div>
             <div class="card-title">Perfis de Gatilhos Adaptáveis</div>
-            <div class="card-subtitle">${p.connected ? `Conectado via ${p.connection_type.toUpperCase()}` : "Controle desconectado — ligue via Bluetooth ou cabo USB"}</div>
+            <div class="card-subtitle">${esc(subtitleText)}</div>
           </div>
           <span class="dot ${p.connected ? "online" : ""}"></span>
         </div>
 
         <div class="pill-bar" style="margin-bottom:0">
           ${Object.entries(presets).map(([key, label]) => `
-            <button class="pill-btn ${s.preset === key ? "active" : ""}" data-ds-preset="${esc(key)}">${esc(label)}</button>
+            <button class="pill-btn ${active.preset === key ? "active" : ""}" data-ds-preset="${esc(key)}">${esc(label)}</button>
           `).join("")}
         </div>
       </div>
 
       <div class="grid-2" style="margin-top:14px">
-        ${renderTriggerCard("l2", "Gatilho Esquerdo (L2)", s.l2)}
-        ${renderTriggerCard("r2", "Gatilho Direito (R2)", s.r2)}
+        ${renderTriggerCard("l2", "Gatilho Esquerdo (L2)", active.l2)}
+        ${renderTriggerCard("r2", "Gatilho Direito (R2)", active.r2)}
       </div>
 
       <div class="card" style="margin-top:14px">
         <div class="card-header">
           <div>
             <div class="card-title">Lightbar (LED do Controle)</div>
-            <div class="card-subtitle">Sincronize a barra de luz do DualSense com o restante do setup.</div>
+            <div class="card-subtitle">Sincronize a barra de luz, o LED branco inferior (jogador) e o LED do microfone sem resetar os gatilhos.</div>
           </div>
-          <span id="ds-lightbar-val" class="mono" style="font-size:12px;color:var(--muted-fg)">${esc(lightbar)}</span>
+          <div style="display:flex;align-items:center;gap:8px">
+            <button type="button" class="btn btn-sm" id="btn-ds-lightbar-off" title="Apagar Lightbar (#000000)">Apagar Lightbar</button>
+            <span id="ds-lightbar-val" class="mono" style="font-size:12px;color:var(--muted-fg)">${esc(lightbar)}</span>
+          </div>
         </div>
         <div class="color-row">
           <div class="color-input-wrap"><input id="ds-lightbar-picker" type="color" value="${esc(lightbar)}" /></div>
@@ -490,6 +909,138 @@ function renderDualSenseView() {
             ${SWATCHES.map((c) => `<button class="swatch" style="background:${c}" data-ds-swatch="${c}"></button>`).join("")}
           </div>
         </div>
+
+        <div class="ds-leds-divider grid-2">
+          <div class="led-control-box">
+            <div>
+              <div style="font-weight:500;font-size:13px">LED Inferior (Jogador)</div>
+              <div id="ds-player-led-status" style="font-size:11.5px;color:var(--muted-fg)">${playerLedOn ? `Ligado · ${slotLabel} (${maskHex})` : "Desligado · Apagado (0x00)"}</div>
+            </div>
+            <button id="ds-player-led-switch" type="button" class="switch ${playerLedOn ? "checked" : ""}" data-default-mask="${defaultOnMask}" role="switch" aria-checked="${playerLedOn}" aria-label="Alternar LED inferior do jogador">
+              <span class="switch-thumb"></span>
+            </button>
+          </div>
+
+          <div class="led-control-box">
+            <div>
+              <div style="font-weight:500;font-size:13px">LED do Microfone (Mute)</div>
+              <div style="font-size:11.5px;color:var(--muted-fg)">Desligado · Ligado · Pulsando</div>
+            </div>
+            <div class="seg-group" role="group" aria-label="Modo do LED do microfone">
+              <button type="button" class="seg-btn ${micLedMode === "off" ? "active" : ""}" data-ds-mic-led="off">Desligado</button>
+              <button type="button" class="seg-btn ${micLedMode === "on" ? "active" : ""}" data-ds-mic-led="on">Ligado</button>
+              <button type="button" class="seg-btn ${micLedMode === "pulse" ? "active" : ""}" data-ds-mic-led="pulse">Pulsando</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      ${renderDualSenseGameProfilesCard(presets, controllers)}
+    </div>
+  `;
+}
+
+function renderDualSenseGameProfilesCard(presets, controllers = []) {
+  const gp = state.snapshot.game_profiles || { auto_mode: false, active_game: null, profiles: [] };
+  const autoMode = Boolean(gp.auto_mode);
+  const activeGame = gp.active_game;
+  const rules = gp.profiles || [];
+  const procs = state.runningProcesses || [];
+
+  return `
+    <div class="card" style="margin-top:14px">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Mapeamento Automático por Jogo</div>
+          <div class="card-subtitle">Monitora processos a cada 2,5s e aplica os gatilhos L2/R2 + Lightbar automaticamente ao abrir o jogo (restaurando para livre ao sair).</div>
+        </div>
+        <button id="ds-automode-switch" class="switch ${autoMode ? "checked" : ""}" role="switch" aria-checked="${autoMode}" aria-label="Ativar mapeamento automático por jogo">
+          <span class="switch-thumb"></span>
+        </button>
+      </div>
+
+      <div class="hint-box" style="margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="dot ${activeGame ? "brand" : autoMode ? "online" : ""}"></span>
+          <span>
+            ${activeGame
+              ? `Jogo detectado: <strong>${esc(activeGame.name)}</strong> (<span class="mono">${esc(activeGame.exe)}</span>) · Preset <strong>${esc(presets[activeGame.preset] || activeGame.preset)}</strong> · ${esc(formatDualSenseControllerLabel(activeGame.controller_id, controllers))}`
+              : autoMode
+                ? "Monitor ativo — aguardando abertura de um jogo mapeado..."
+                : "Monitor automático desativado."}
+          </span>
+        </div>
+        <button type="button" class="btn btn-sm" id="btn-refresh-procs">Atualizar Processos</button>
+      </div>
+
+      <form id="form-game-profile" class="stack" style="margin-bottom:16px">
+        <div class="grid-2">
+          <div class="field">
+            <label class="field-label">Processo em Execução (ou digite abaixo)</label>
+            <select id="sel-running-proc">
+              <option value="">Selecionar processo aberto…</option>
+              ${procs.map((name) => `<option value="${esc(name)}">${esc(name)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="field">
+            <label class="field-label">Executável (.exe)</label>
+            <input id="inp-gp-exe" type="text" placeholder="Ex.: RainbowSix.exe" required />
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label class="field-label">Nome do Jogo</label>
+            <input id="inp-gp-name" type="text" placeholder="Ex.: Rainbow Six Siege" />
+          </div>
+          <div class="field">
+            <label class="field-label">Controle Alvo</label>
+            <select id="sel-gp-controller">
+              <option value="all">Todos os Controles</option>
+              ${controllers.map((c) => `<option value="${esc(c.controller_id)}" ${state.selectedDualSenseId === c.controller_id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
+            </select>
+          </div>
+        </div>
+
+        <div class="grid-2" style="align-items:end">
+          <div class="field">
+            <label class="field-label">Preset de Gatilhos</label>
+            <select id="sel-gp-preset">
+              ${Object.entries(presets).map(([k, lbl]) => `<option value="${esc(k)}">${esc(lbl)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="field">
+            <label class="field-label" style="display:flex;align-items:center;gap:6px">
+              <input id="chk-gp-lightbar" type="checkbox" checked /> Lightbar opcional
+            </label>
+            <div class="color-input-wrap" style="width:100%"><input id="inp-gp-lightbar" type="color" value="#3291ff" /></div>
+          </div>
+        </div>
+
+        <div>
+          <button type="submit" class="btn btn-primary">Salvar Regra em game_profiles.json</button>
+        </div>
+      </form>
+
+      <div class="stack" style="gap:8px">
+        ${rules.length
+          ? rules.map((r) => {
+              const isAct = activeGame && activeGame.exe.toLowerCase() === r.exe.toLowerCase();
+              const targetLbl = formatDualSenseControllerLabel(r.controller_id, controllers);
+              return `
+                <div class="rule-row ${isAct ? "active-game" : ""}">
+                  <div class="rule-meta">
+                    ${r.lightbar ? `<span class="rule-swatch" style="background:${esc(r.lightbar)}" title="Lightbar ${esc(r.lightbar)}"></span>` : '<span class="rule-swatch" style="background:transparent"></span>'}
+                    <div style="min-width:0">
+                      <div style="font-weight:600;font-size:13px">${esc(r.name)} <span class="mono" style="font-size:11.5px;color:var(--muted-fg)">(${esc(r.exe)})</span></div>
+                      <div style="font-size:11.5px;color:var(--muted-fg)">Preset: ${esc(presets[r.preset] || r.preset)}${r.lightbar ? ` · Lightbar ${esc(r.lightbar)}` : ""} · Alvo: ${esc(targetLbl)}</div>
+                    </div>
+                  </div>
+                  <button type="button" class="btn btn-sm btn-danger" data-delete-gp="${esc(r.exe)}">Remover</button>
+                </div>
+              `;
+            }).join("")
+          : '<div class="hint-box">Nenhuma regra cadastrada ainda. Selecione um processo acima para vincular um preset automático.</div>'}
       </div>
     </div>
   `;
@@ -498,30 +1049,74 @@ function renderDualSenseView() {
 function renderRgbUniversalView() {
   const p = state.snapshot.providers.rgb_universal || { connected: false, state: {} };
   const s = p.state || {};
-  const devices = s.devices || [];
-  const power = Boolean(s.power);
-  const mode = s.mode || "static";
-  const colorHex = s.color_hex || "#3291ff";
-  const brightness = Number(s.brightness ?? 100);
-  const speed = Number(s.speed ?? 50);
+  const devices = (s.devices || []).filter((d) => d.source === "openrgb");
+  const allDevices = s.devices || [];
+
+  if (state.selectedOpenRgbIndex >= devices.length) {
+    state.selectedOpenRgbIndex = 0;
+  }
+  const activeDev = devices[state.selectedOpenRgbIndex] || null;
+  const modesMeta = activeDev?.modes_meta || [];
+  const activeModeMeta =
+    activeDev?.active_mode_meta ||
+    modesMeta.find((m) => m.id === activeDev?.active_mode_id) ||
+    modesMeta[0] ||
+    null;
+
+  const isOffMode = activeModeMeta ? activeModeMeta.name.trim().toLowerCase() === "off" : !s.power;
+  const power = activeDev ? !isOffMode : Boolean(s.power);
+  const colorHex = activeDev?.color_hex || s.color_hex || "#3291ff";
+
+  const hasBrightness = activeModeMeta ? Boolean(activeModeMeta.has_brightness) : true;
+  const bMinRaw = activeModeMeta?.brightness_min ?? 0;
+  const bMaxRaw = activeModeMeta?.brightness_max ?? 100;
+  const bLo = Math.min(bMinRaw, bMaxRaw);
+  const bHi = Math.max(bMinRaw, bMaxRaw);
+  const bVal = activeModeMeta?.brightness ?? (hasBrightness ? bHi : Number(s.brightness ?? 100));
+
+  const hasSpeed = activeModeMeta ? Boolean(activeModeMeta.has_speed) : true;
+  const sMinRaw = activeModeMeta?.speed_min ?? 0;
+  const sMaxRaw = activeModeMeta?.speed_max ?? 100;
+  const sLo = Math.min(sMinRaw, sMaxRaw);
+  const sHi = Math.max(sMinRaw, sMaxRaw);
+  const sVal = activeModeMeta?.speed ?? (hasSpeed ? sLo : Number(s.speed ?? 50));
+
+  const hasColor = activeModeMeta ? Boolean(activeModeMeta.has_color) : true;
+  const hasRandom = activeModeMeta ? Boolean(activeModeMeta.has_random_color) : false;
+  const isRandomActive = activeModeMeta?.color_mode === "RANDOM";
 
   return `
     <div class="page-wrap">
       <div class="page-header">
         <div>
           <h1 class="page-title">Periféricos RGB (OpenRGB)</h1>
-          <p class="page-desc">Controle universal via OpenRGB SDK (${esc(s.openrgb_endpoint || "127.0.0.1:6742")}) para mouses, mousepads, RAM e placa-mãe.</p>
+          <p class="page-desc">Modos, faixas de brilho/velocidade e cores lidos dinamicamente do OpenRGB SDK (${esc(s.openrgb_endpoint || "127.0.0.1:6742")}).</p>
         </div>
         <button class="btn btn-sm" id="btn-reconnect-rgb">Reconectar SDK</button>
       </div>
 
       ${!p.connected ? `<div class="hint-box warn" style="margin-bottom:14px">${esc(p.error || "Servidor OpenRGB não detectado. Abra o OpenRGB com o SDK Server ativo.")}</div>` : ""}
 
+      ${devices.length > 1 ? `
+        <div class="pill-bar">
+          ${devices.map((d, idx) => `
+            <button class="pill-btn ${state.selectedOpenRgbIndex === idx ? "active" : ""}" data-select-openrgb="${idx}">
+              <span class="dot online"></span>
+              ${esc(d.name)}
+            </button>
+          `).join("")}
+        </div>
+      ` : ""}
+
       <div class="card">
         <div class="card-header">
           <div>
-            <div class="card-title">Controle Global OpenRGB</div>
-            <div class="card-subtitle">${devices.length} dispositivo(s) detectado(s)</div>
+            <div class="card-title">${activeDev ? esc(activeDev.name) : "Controle Global OpenRGB"}</div>
+            <div class="card-subtitle">
+              ${activeDev
+                ? `${esc(activeDev.type)} · ${activeDev.leds} LED(s) · Modo ativo: ${esc(activeDev.active_mode || "—")}`
+                : `${allDevices.length} dispositivo(s) detectado(s)`}
+            </div>
           </div>
           <button id="rgb-power-switch" class="switch ${power ? "checked" : ""}" role="switch" aria-checked="${power}">
             <span class="switch-thumb"></span>
@@ -529,46 +1124,71 @@ function renderRgbUniversalView() {
         </div>
 
         <div class="stack">
-          <div class="field">
-            <div class="field-head"><span class="field-label">Modo de Efeito</span></div>
-            <select id="rgb-mode-select">
-              ${["static", "breathing", "wave", "rainbow", "spectrum", "reactive"].map((m) => `
-                <option value="${m}" ${mode === m ? "selected" : ""}>${m.charAt(0).toUpperCase() + m.slice(1)}</option>
-              `).join("")}
-            </select>
+          <div class="${hasRandom ? "grid-2" : ""}" style="align-items:end">
+            <div class="field">
+              <div class="field-head">
+                <span class="field-label">Modo de Efeito ${modesMeta.length ? `(${modesMeta.length} modos nativos)` : ""}</span>
+                ${activeModeMeta ? `<span class="field-val mono">ID ${activeModeMeta.id}</span>` : ""}
+              </div>
+              <select id="rgb-mode-select" ${!modesMeta.length && !p.connected ? "disabled" : ""}>
+                ${modesMeta.length
+                  ? modesMeta.map((m) => `
+                      <option value="${m.id}" ${activeModeMeta && m.id === activeModeMeta.id ? "selected" : ""}>${esc(m.name)}</option>
+                    `).join("")
+                  : ["static", "breathing", "wave", "rainbow", "spectrum", "reactive", "off"].map((m) => `
+                      <option value="${m}" ${String(s.mode).toLowerCase() === m ? "selected" : ""}>${m.charAt(0).toUpperCase() + m.slice(1)}</option>
+                    `).join("")}
+              </select>
+            </div>
+
+            ${hasRandom ? `
+              <div style="display:flex;align-items:center;justify-content:space-between;padding:7px 12px;border-radius:8px;background:var(--muted);border:1px solid var(--border);height:35px">
+                <span style="font-size:12.5px;font-weight:500">Cor Aleatória</span>
+                <button id="rgb-random-switch" class="switch ${isRandomActive ? "checked" : ""}" role="switch" aria-checked="${isRandomActive}">
+                  <span class="switch-thumb"></span>
+                </button>
+              </div>
+            ` : ""}
           </div>
 
-          <div class="field">
-            <div class="field-head">
-              <span class="field-label">Cor</span>
-              <span id="rgb-color-val" class="field-val mono">${esc(colorHex)}</span>
-            </div>
-            <div class="color-row">
-              <div class="color-input-wrap"><input id="rgb-color-picker" type="color" value="${esc(colorHex)}" /></div>
-              <div class="swatches">
-                ${SWATCHES.map((c) => `<button class="swatch" style="background:${c}" data-rgb-swatch="${c}"></button>`).join("")}
-              </div>
-            </div>
-          </div>
+          ${renderColorControl({
+            prefix: "rgb",
+            label: "Cor RGB (Seletor livre + R/G/B + 9 predefinidas)",
+            colorHex,
+            presets: BORA_PRESET_COLORS,
+            disabled: !hasColor,
+            badge: activeModeMeta ? (hasColor ? activeModeMeta.color_mode : "Cor não suportada neste modo") : "",
+          })}
 
           <div class="grid-2">
-            <div class="field">
-              <div class="field-head"><span class="field-label">Brilho</span><span id="rgb-bright-val" class="field-val mono">${brightness}%</span></div>
-              <input id="rgb-bright-slider" type="range" min="0" max="100" step="5" value="${brightness}" />
+            <div class="field ${!hasBrightness ? "disabled" : ""}">
+              <div class="field-head">
+                <span class="field-label">Brilho</span>
+                <span id="rgb-bright-val" class="field-val mono">
+                  ${hasBrightness ? `${bVal} (${bLo}–${bHi})` : "Não suportado neste modo"}
+                </span>
+              </div>
+              <input id="rgb-bright-slider" type="range" min="${bLo}" max="${bHi}" step="1" value="${bVal}" ${!hasBrightness ? "disabled" : ""} />
             </div>
-            <div class="field">
-              <div class="field-head"><span class="field-label">Velocidade</span><span id="rgb-speed-val" class="field-val mono">${speed}%</span></div>
-              <input id="rgb-speed-slider" type="range" min="0" max="100" step="5" value="${speed}" />
+
+            <div class="field ${!hasSpeed ? "disabled" : ""}">
+              <div class="field-head">
+                <span class="field-label">Velocidade</span>
+                <span id="rgb-speed-val" class="field-val mono">
+                  ${hasSpeed ? `${sVal} (${sLo}–${sHi})` : "Não suportado neste modo"}
+                </span>
+              </div>
+              <input id="rgb-speed-slider" type="range" min="${sLo}" max="${sHi}" step="1" value="${sVal}" ${!hasSpeed ? "disabled" : ""} />
             </div>
           </div>
         </div>
       </div>
 
-      ${devices.length ? `
+      ${allDevices.length ? `
         <div class="card">
           <div class="card-header"><div class="card-title">Dispositivos OpenRGB Conectados</div></div>
           <div class="stack" style="gap:8px">
-            ${devices.map((d) => `
+            ${allDevices.map((d) => `
               <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 10px;border-radius:7px;background:var(--muted);font-size:12.5px">
                 <span><strong>${esc(d.name)}</strong> <span style="color:var(--muted-fg)">(${esc(d.type)})</span></span>
                 <span class="mono" style="color:var(--muted-fg)">${esc(d.active_mode || d.source)}</span>
@@ -686,7 +1306,7 @@ function lampTargetPayload(extra) {
 }
 
 function bindViewEvents() {
-  // Scenes
+  // Scenes + Scene Editor Modal
   $$("[data-apply-scene]").forEach((btn) => {
     btn.onclick = async () => {
       try {
@@ -697,6 +1317,90 @@ function bindViewEvents() {
       }
     };
   });
+  $$("[data-edit-scene]").forEach((btn) => {
+    btn.onclick = (ev) => {
+      ev.stopPropagation();
+      state.editingSceneId = btn.dataset.editScene;
+      renderMain();
+    };
+  });
+  const closeModal = () => {
+    state.editingSceneId = null;
+    renderMain();
+  };
+  const closeBtn = $("#btn-close-scene-modal");
+  const cancelBtn = $("#btn-cancel-scene-modal");
+  const backdrop = $("#scene-editor-backdrop");
+  if (closeBtn) closeBtn.onclick = closeModal;
+  if (cancelBtn) cancelBtn.onclick = closeModal;
+  if (backdrop) {
+    backdrop.onclick = (ev) => {
+      if (ev.target === backdrop) closeModal();
+    };
+  }
+  const formSceneEd = $("#form-scene-editor");
+  if (formSceneEd) {
+    formSceneEd.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const orig = (state.snapshot.scenes || []).find((s) => s.id === state.editingSceneId);
+      if (!orig) return;
+
+      const lampModeSel = $("#ed-lamp-mode").value;
+      const lampBright = Number($("#ed-lamp-bright").value || 800);
+      const lampPower = $("#ed-lamp-power").checked;
+      let smartLampAction = { power: lampPower };
+      if (lampPower) {
+        if (lampModeSel === "white_cool") smartLampAction = { power: true, mode: "white", brightness: lampBright, colour_temp: 900 };
+        else if (lampModeSel === "white_warm") smartLampAction = { power: true, mode: "white", brightness: lampBright, colour_temp: 100 };
+        else if (lampModeSel === "white_neutral") smartLampAction = { power: true, mode: "white", brightness: lampBright, colour_temp: 500 };
+        else if (lampModeSel === "colour") smartLampAction = { power: true, mode: "colour", color: $("#ed-lamp-color").value, brightness: lampBright };
+        else smartLampAction = { power: true, mode: "scene", scene: "slide", speed: 75, brightness: lampBright };
+      }
+
+      const updatedScene = {
+        ...orig,
+        name: $("#ed-scene-name").value.trim() || orig.name,
+        description: $("#ed-scene-desc").value.trim(),
+        actions: {
+          smart_lamp: smartLampAction,
+          tdagger_bora: $("#ed-bora-power").checked
+            ? {
+                power: true,
+                mode: $("#ed-bora-mode").value,
+                color: $("#ed-bora-color").value,
+                colorful: $("#ed-bora-colorful").checked,
+                brightness: Number($("#ed-bora-bright").value || 80),
+              }
+            : { power: false },
+          rgb_universal: $("#ed-rgb-power").checked
+            ? {
+                power: true,
+                mode: $("#ed-rgb-mode").value,
+                color: $("#ed-rgb-color").value,
+                brightness: Number($("#ed-rgb-bright").value || 80),
+              }
+            : { power: false },
+          dualsense: {
+            controller_id: $("#ed-ds-controller").value || "all",
+            preset: $("#ed-ds-preset").value,
+            lightbar: $("#ed-ds-lightbar").value,
+            player_led: $("#ed-ds-player-led").value === "true",
+            mic_led: $("#ed-ds-mic-led").value,
+          },
+        },
+      };
+
+      try {
+        await client.updateScene(orig.id, updatedScene);
+        state.editingSceneId = null;
+        state.snapshot = await client.fetchState(false);
+        renderMain();
+        toast(`Cena "${updatedScene.name}" salva em scenes_config.json!`, "success");
+      } catch (err) {
+        toast(`Erro ao salvar cena: ${err.message}`, "error");
+      }
+    };
+  }
   $$("[data-jump-tab]").forEach((card) => {
     card.onclick = () => {
       state.tab = card.dataset.jumpTab;
@@ -815,20 +1519,40 @@ function bindViewEvents() {
       await client.setState("tdagger_bora", { power: true, mode: boraMode.value });
     };
   }
-  const boraColor = $("#bora-color-picker");
-  if (boraColor) {
-    boraColor.oninput = () => {
-      $("#bora-color-val").textContent = boraColor.value;
-      const b = Number($("#bora-bright-slider")?.value ?? 100);
-      client.sendSlider("tdagger_bora", { power: true, mode: $("#bora-mode-select")?.value || "static", color: boraColor.value, brightness: b });
+  const boraColorful = $("#bora-colorful-switch");
+  if (boraColorful) {
+    boraColorful.onclick = async () => {
+      const next = !boraColorful.classList.contains("checked");
+      boraColorful.classList.toggle("checked", next);
+      await client.setState("tdagger_bora", {
+        power: true,
+        mode: $("#bora-mode-select")?.value || "normalmente_ligado",
+        colorful: next,
+      });
     };
   }
-  $$("[data-bora-swatch]").forEach((btn) => {
-    btn.onclick = () => {
-      const hex = btn.dataset.boraSwatch;
+  bindColorControl({
+    prefix: "bora",
+    onLiveChange: (hex) => {
       const b = Number($("#bora-bright-slider")?.value ?? 100);
-      client.setState("tdagger_bora", { power: true, mode: $("#bora-mode-select")?.value || "static", color: hex, brightness: b });
-    };
+      client.sendSlider("tdagger_bora", {
+        power: true,
+        mode: $("#bora-mode-select")?.value || "normalmente_ligado",
+        color: hex,
+        colorful: false,
+        brightness: b,
+      });
+    },
+    onCommit: (hex) => {
+      const b = Number($("#bora-bright-slider")?.value ?? 100);
+      client.setState("tdagger_bora", {
+        power: true,
+        mode: $("#bora-mode-select")?.value || "normalmente_ligado",
+        color: hex,
+        colorful: false,
+        brightness: b,
+      });
+    },
   });
   const boraBright = $("#bora-bright-slider");
   if (boraBright) {
@@ -841,7 +1565,11 @@ function bindViewEvents() {
   if (boraSpeed) {
     boraSpeed.oninput = () => {
       $("#bora-speed-val").textContent = `${boraSpeed.value}%`;
-      client.sendSlider("tdagger_bora", { power: true, mode: $("#bora-mode-select")?.value || "wave", speed: Number(boraSpeed.value) });
+      client.sendSlider("tdagger_bora", {
+        power: true,
+        mode: $("#bora-mode-select")?.value || "grafico_ondulado",
+        speed: Number(boraSpeed.value),
+      });
     };
   }
   const reconBora = $("#btn-reconnect-bora");
@@ -852,10 +1580,36 @@ function bindViewEvents() {
     };
   }
 
-  // DualSense
+  // DualSense (multi-controle independente)
+  const dsTargetPayload = (extra) => (
+    state.selectedDualSenseId && state.selectedDualSenseId !== "all"
+      ? { ...extra, controller_id: state.selectedDualSenseId }
+      : { ...extra, controller_id: "all" }
+  );
+  $$("[data-select-ds]").forEach((btn) => {
+    btn.onclick = () => {
+      state.selectedDualSenseId = btn.dataset.selectDs;
+      renderMain();
+    };
+  });
+  const dsRenameBtn = $("#btn-ds-rename");
+  if (dsRenameBtn) {
+    dsRenameBtn.onclick = async () => {
+      const { selectedCtrl } = getDualSenseContext();
+      if (!selectedCtrl) return;
+      const nextName = window.prompt("Novo nome/apelido para este DualSense:", selectedCtrl.name);
+      if (!nextName || !nextName.trim()) return;
+      try {
+        await client.renameDualSenseController(selectedCtrl.controller_id, nextName.trim());
+        toast(`Controle renomeado para "${nextName.trim()}".`, "success");
+      } catch (err) {
+        toast(`Erro ao renomear controle: ${err.message}`, "error");
+      }
+    };
+  }
   $$("[data-ds-preset]").forEach((btn) => {
     btn.onclick = async () => {
-      await client.setState("dualsense", { preset: btn.dataset.dsPreset });
+      await client.setDualSenseTriggers(dsTargetPayload({ preset: btn.dataset.dsPreset }));
       toast(`Preset DualSense: ${btn.textContent}`, "success");
     };
   });
@@ -863,7 +1617,7 @@ function bindViewEvents() {
     sel.onchange = async () => {
       const side = sel.dataset.dsTriggerMode;
       const defaults = { off: [0, 0, 0], continuous: [25, 180, 0], weapon: [35, 120, 210], vibration: [25, 200, 30] };
-      await client.setState("dualsense", { [side]: { mode: sel.value, params: defaults[sel.value] || [0, 0, 0] } });
+      await client.setDualSenseTriggers(dsTargetPayload({ [side]: { mode: sel.value, params: defaults[sel.value] || [0, 0, 0] } }));
     };
   });
   $$("[data-ds-param]").forEach((inp) => {
@@ -871,70 +1625,241 @@ function bindViewEvents() {
       const [side, idxStr] = inp.dataset.dsParam.split(":");
       const idx = Number(idxStr);
       $(`#ds-${side}-p${idx}-val`).textContent = inp.value;
-      const cur = state.snapshot.providers.dualsense?.state?.[side] || { mode: "continuous", params: [0, 0, 0] };
+      const { active } = getDualSenseContext();
+      const cur = active?.[side] || { mode: "continuous", params: [0, 0, 0] };
       const params = [...(cur.params || [0, 0, 0])];
       params[idx] = Number(inp.value);
-      client.sendSlider("dualsense", { [side]: { mode: cur.mode, params } });
+      client.sendSlider("dualsense", dsTargetPayload({ [side]: { mode: cur.mode, params } }));
     };
   });
   const dsLb = $("#ds-lightbar-picker");
   if (dsLb) {
     dsLb.oninput = () => {
       $("#ds-lightbar-val").textContent = dsLb.value;
-      client.sendSlider("dualsense", { lightbar: dsLb.value });
+      client.sendSlider("dualsense", dsTargetPayload({ lightbar: dsLb.value }));
+    };
+  }
+  const dsLbOff = $("#btn-ds-lightbar-off");
+  if (dsLbOff) {
+    dsLbOff.onclick = async () => {
+      if (dsLb) dsLb.value = "#000000";
+      if ($("#ds-lightbar-val")) $("#ds-lightbar-val").textContent = "#000000";
+      await client.setDualSenseLightbar(dsTargetPayload({ lightbar: "#000000" }));
     };
   }
   $$("[data-ds-swatch]").forEach((btn) => {
-    btn.onclick = () => client.setState("dualsense", { lightbar: btn.dataset.dsSwatch });
+    btn.onclick = () => client.setDualSenseLightbar(dsTargetPayload({ lightbar: btn.dataset.dsSwatch }));
+  });
+  const dsPlayerSw = $("#ds-player-led-switch");
+  if (dsPlayerSw) {
+    dsPlayerSw.onclick = async () => {
+      const next = !dsPlayerSw.classList.contains("checked");
+      dsPlayerSw.classList.toggle("checked", next);
+      dsPlayerSw.setAttribute("aria-checked", String(next));
+      const defaultMask = Number(dsPlayerSw.dataset.defaultMask || 0x04);
+      const hexMask = `0x${defaultMask.toString(16).padStart(2, "0").toUpperCase()}`;
+      const lbl = $("#ds-player-led-status");
+      if (lbl) lbl.textContent = next ? `Ligado (${hexMask})` : "Desligado · Apagado (0x00)";
+      try {
+        await client.setDualSenseLeds(dsTargetPayload({ player_led: next }));
+      } catch (err) {
+        toast(`Erro ao alterar LED inferior: ${err.message}`, "error");
+      }
+    };
+  }
+  $$("[data-ds-mic-led]").forEach((btn) => {
+    btn.onclick = async () => {
+      const mode = btn.dataset.dsMicLed;
+      $$("[data-ds-mic-led]").forEach((b) => b.classList.toggle("active", b === btn));
+      try {
+        await client.setDualSenseLeds(dsTargetPayload({ mic_led: mode }));
+      } catch (err) {
+        toast(`Erro ao alterar LED do microfone: ${err.message}`, "error");
+      }
+    };
   });
   const dsReset = $("#btn-ds-reset");
   if (dsReset) {
     dsReset.onclick = async () => {
-      await client.setState("dualsense", { reset: true });
+      await client.setDualSenseTriggers(dsTargetPayload({ reset: true }));
       toast("Gatilhos liberados (Normal).", "success");
+    };
+  }
+  const dsPowerOff = $("#btn-ds-poweroff");
+  if (dsPowerOff) {
+    dsPowerOff.onclick = async () => {
+      dsPowerOff.disabled = true;
+      try {
+        const targetId = state.selectedDualSenseId && state.selectedDualSenseId !== "all" ? state.selectedDualSenseId : null;
+        const res = await client.disconnectDualSense(targetId);
+        if (res.disconnected) {
+          const names = (res.devices || []).map((d) => d.name).join(", ") || res.controller_name || "DualSense";
+          toast(`Controle desligado via Bluetooth (${names}).`, "success");
+        } else {
+          toast(res.error || "Nenhum DualSense conectado via Bluetooth.", "error");
+        }
+      } catch (err) {
+        toast(`Erro ao desligar controle: ${err.message}`, "error");
+      } finally {
+        dsPowerOff.disabled = false;
+      }
     };
   }
   const reconDs = $("#btn-reconnect-ds");
   if (reconDs) {
     reconDs.onclick = async () => {
       const res = await client.reconnectProvider("dualsense");
-      toast(res.connected ? "DualSense conectado!" : "Nenhum DualSense encontrado.", res.connected ? "success" : "error");
+      const count = res.status?.state?.count || 0;
+      toast(res.connected ? `${count} DualSense conectado(s)!` : "Nenhum DualSense encontrado.", res.connected ? "success" : "error");
     };
   }
+  // DualSense Game Profiles Auto-Mode
+  const autoModeSw = $("#ds-automode-switch");
+  if (autoModeSw) {
+    autoModeSw.onclick = async () => {
+      const next = !autoModeSw.classList.contains("checked");
+      autoModeSw.classList.toggle("checked", next);
+      try {
+        const gp = await client.setDualSenseAutoMode(next);
+        state.snapshot.game_profiles = gp;
+        renderMain();
+        toast(next ? "Mapeamento automático por jogo ativado." : "Mapeamento automático desativado.", "success");
+      } catch (err) {
+        toast(`Erro ao alternar auto-mode: ${err.message}`, "error");
+      }
+    };
+  }
+  const refProcsBtn = $("#btn-refresh-procs");
+  if (refProcsBtn) {
+    refProcsBtn.onclick = async () => {
+      try {
+        const res = await client.getRunningProcesses();
+        state.runningProcesses = res.processes || [];
+        renderMain();
+        toast(`${state.runningProcesses.length} processo(s) listado(s).`, "success");
+      } catch (err) {
+        toast(`Erro ao listar processos: ${err.message}`, "error");
+      }
+    };
+  }
+  const selProc = $("#sel-running-proc");
+  if (selProc) {
+    selProc.onchange = () => {
+      if (!selProc.value) return;
+      $("#inp-gp-exe").value = selProc.value;
+      if (!$("#inp-gp-name").value.trim()) {
+        $("#inp-gp-name").value = selProc.value.replace(/\.exe$/i, "");
+      }
+    };
+  }
+  const formGp = $("#form-game-profile");
+  if (formGp) {
+    formGp.onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        const useLb = $("#chk-gp-lightbar")?.checked;
+        const res = await client.saveGameProfile({
+          exe: $("#inp-gp-exe").value.trim(),
+          name: $("#inp-gp-name").value.trim(),
+          preset: $("#sel-gp-preset").value,
+          lightbar: useLb ? $("#inp-gp-lightbar").value : null,
+          controller_id: $("#sel-gp-controller")?.value || "all",
+          enabled: true,
+        });
+        state.snapshot.game_profiles = {
+          auto_mode: res.auto_mode,
+          active_game: res.active_game,
+          profiles: res.profiles,
+        };
+        renderMain();
+        toast(`Regra salva para ${res.profile.exe}!`, "success");
+      } catch (err) {
+        toast(`Erro ao salvar regra: ${err.message}`, "error");
+      }
+    };
+  }
+  $$("[data-delete-gp]").forEach((btn) => {
+    btn.onclick = async () => {
+      const exe = btn.dataset.deleteGp;
+      try {
+        const res = await client.deleteGameProfile(exe);
+        state.snapshot.game_profiles = {
+          auto_mode: res.auto_mode,
+          active_game: res.active_game,
+          profiles: res.profiles,
+        };
+        renderMain();
+        toast(`Regra removida: ${exe}`, "success");
+      } catch (err) {
+        toast(`Erro ao remover regra: ${err.message}`, "error");
+      }
+    };
+  });
 
   // OpenRGB
+  $$("[data-select-openrgb]").forEach((btn) => {
+    btn.onclick = () => {
+      state.selectedOpenRgbIndex = Number(btn.dataset.selectOpenrgb);
+      renderMain();
+    };
+  });
+  const openRgbPayload = (extra) => {
+    const p = state.snapshot.providers.rgb_universal?.state || {};
+    const openrgbDevs = (p.devices || []).filter((d) => d.source === "openrgb");
+    const dev = openrgbDevs[state.selectedOpenRgbIndex];
+    const base = dev ? { device_index: dev.index } : {};
+    return { ...base, ...extra };
+  };
   const rgbPower = $("#rgb-power-switch");
   if (rgbPower) {
     rgbPower.onclick = async () => {
       const next = !rgbPower.classList.contains("checked");
       rgbPower.classList.toggle("checked", next);
-      await client.setState("rgb_universal", { power: next });
+      await client.setState("rgb_universal", openRgbPayload({ power: next }));
     };
   }
   const rgbMode = $("#rgb-mode-select");
-  if (rgbMode) rgbMode.onchange = () => client.setState("rgb_universal", { power: true, mode: rgbMode.value });
-  const rgbColor = $("#rgb-color-picker");
-  if (rgbColor) {
-    rgbColor.oninput = () => {
-      $("#rgb-color-val").textContent = rgbColor.value;
-      client.sendSlider("rgb_universal", { power: true, color: rgbColor.value });
+  if (rgbMode) {
+    rgbMode.onchange = async () => {
+      const val = rgbMode.value;
+      const isNumericId = /^\d+$/.test(val);
+      const payload = isNumericId
+        ? openRgbPayload({ power: true, mode_id: Number(val) })
+        : openRgbPayload({ power: true, mode: val });
+      await client.setState("rgb_universal", payload);
     };
   }
-  $$("[data-rgb-swatch]").forEach((btn) => {
-    btn.onclick = () => client.setState("rgb_universal", { power: true, color: btn.dataset.rgbSwatch });
+  const rgbRandom = $("#rgb-random-switch");
+  if (rgbRandom) {
+    rgbRandom.onclick = async () => {
+      const next = !rgbRandom.classList.contains("checked");
+      rgbRandom.classList.toggle("checked", next);
+      await client.setState("rgb_universal", openRgbPayload({ power: true, random_color: next }));
+    };
+  }
+  bindColorControl({
+    prefix: "rgb",
+    onLiveChange: (hex) => {
+      client.sendSlider("rgb_universal", openRgbPayload({ power: true, color: hex, random_color: false }));
+    },
+    onCommit: (hex) => {
+      client.setState("rgb_universal", openRgbPayload({ power: true, color: hex, random_color: false }));
+    },
   });
   const rgbBright = $("#rgb-bright-slider");
   if (rgbBright) {
     rgbBright.oninput = () => {
-      $("#rgb-bright-val").textContent = `${rgbBright.value}%`;
-      client.sendSlider("rgb_universal", { power: true, brightness: Number(rgbBright.value) });
+      const raw = Number(rgbBright.value);
+      $("#rgb-bright-val").textContent = `${raw} (${rgbBright.min}–${rgbBright.max})`;
+      client.sendSlider("rgb_universal", openRgbPayload({ power: true, brightness_raw: raw }));
     };
   }
   const rgbSpeed = $("#rgb-speed-slider");
   if (rgbSpeed) {
     rgbSpeed.oninput = () => {
-      $("#rgb-speed-val").textContent = `${rgbSpeed.value}%`;
-      client.sendSlider("rgb_universal", { power: true, speed: Number(rgbSpeed.value) });
+      const raw = Number(rgbSpeed.value);
+      $("#rgb-speed-val").textContent = `${raw} (${rgbSpeed.min}–${rgbSpeed.max})`;
+      client.sendSlider("rgb_universal", openRgbPayload({ power: true, speed_raw: raw }));
     };
   }
   const reconRgb = $("#btn-reconnect-rgb");
@@ -1041,9 +1966,15 @@ async function triggerMasterOff() {
 }
 
 $$(".nav-item").forEach((btn) => {
-  btn.onclick = () => {
+  btn.onclick = async () => {
     state.tab = btn.dataset.tab;
     state.lampSubMode = null;
+    if (state.tab === "dualsense" && !state.runningProcesses.length) {
+      client.getRunningProcesses().then((res) => {
+        state.runningProcesses = res.processes || [];
+        if (state.tab === "dualsense") renderMain();
+      }).catch(() => {});
+    }
     renderMain();
   };
 });
@@ -1072,9 +2003,9 @@ client.subscribe((event, data) => {
     renderMain();
   } else if (event === "provider_updated" && data?.provider_id) {
     state.snapshot.providers[data.provider_id] = data;
-    // Evita destruir o slider enquanto o usuário ainda está arrastando
+    // Evita destruir slider ou input numérico/cor enquanto o usuário está editando ativamente
     const activeEl = document.activeElement;
-    if (activeEl && activeEl.tagName === "INPUT" && activeEl.type === "range") {
+    if (activeEl && activeEl.tagName === "INPUT" && ["range", "number", "color"].includes(activeEl.type)) {
       updateChrome();
     } else {
       renderMain();
@@ -1084,7 +2015,14 @@ client.subscribe((event, data) => {
     renderMain();
   } else if (event === "scenes_updated" && data?.scenes) {
     state.snapshot.scenes = data.scenes;
-    renderMain();
+    if (!state.editingSceneId) renderMain();
+  } else if (event === "game_profiles_updated" && data) {
+    state.snapshot.game_profiles = data;
+    if (state.tab === "dualsense") {
+      const activeEl = document.activeElement;
+      if (activeEl && ["INPUT", "SELECT"].includes(activeEl.tagName)) updateChrome();
+      else renderMain();
+    }
   }
 });
 

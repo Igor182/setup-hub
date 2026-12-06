@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
+import sys
 import threading
 import time
 from typing import Any
@@ -31,7 +32,11 @@ except ImportError:  # pragma: no cover
 
 from .base import BaseProvider, ProviderStatus
 
-DEFAULT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_ROOT = (
+    Path(sys.executable).resolve().parent
+    if getattr(sys, "frozen", False)
+    else Path(__file__).resolve().parent.parent
+)
 DEFAULT_ROOT_DEVICES_FILE = DEFAULT_ROOT / "devices.json"
 DEFAULT_CONFIG_DEVICES_FILE = DEFAULT_ROOT / "config" / "devices.json"
 DEFAULT_ENV_FILE = DEFAULT_ROOT / ".env"

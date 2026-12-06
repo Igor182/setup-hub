@@ -1,0 +1,48 @@
+"""Alias de compatibilidade para o provider DualSense e o monitor de jogos."""
+
+from core.game_monitor import DualSenseGameMonitor, list_running_processes
+from providers.dualsense_provider import (
+    MIC_LED_OFF,
+    MIC_LED_ON,
+    MIC_LED_PULSE,
+    PLAYER_LED_OFF,
+    PLAYER_LED_P1,
+    PLAYER_LED_P2,
+    TRIGGER_PRESETS,
+    VALID_FLAG1_LIGHTBAR,
+    VALID_FLAG1_MIC_LED,
+    VALID_FLAG1_PLAYER_LEDS,
+    DualSenseControllerState,
+    DualSensePacketBuilder,
+    DualSenseProvider,
+    TriggerEffect,
+    compute_stable_controller_id,
+    disconnect_dualsense_bluetooth_windows,
+    extract_dualsense_mac,
+    parse_mic_led_mode,
+    parse_player_leds_mask,
+)
+
+__all__ = [
+    "DualSenseControllerState",
+    "DualSenseGameMonitor",
+    "DualSensePacketBuilder",
+    "DualSenseProvider",
+    "MIC_LED_OFF",
+    "MIC_LED_ON",
+    "MIC_LED_PULSE",
+    "PLAYER_LED_OFF",
+    "PLAYER_LED_P1",
+    "PLAYER_LED_P2",
+    "TRIGGER_PRESETS",
+    "TriggerEffect",
+    "VALID_FLAG1_LIGHTBAR",
+    "VALID_FLAG1_MIC_LED",
+    "VALID_FLAG1_PLAYER_LEDS",
+    "compute_stable_controller_id",
+    "disconnect_dualsense_bluetooth_windows",
+    "extract_dualsense_mac",
+    "list_running_processes",
+    "parse_mic_led_mode",
+    "parse_player_leds_mask",
+]

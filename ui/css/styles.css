@@ -625,6 +625,191 @@ select:focus, input[type="text"]:focus, input[type="number"]:focus, input[type="
   transition: transform 120ms ease, box-shadow 120ms ease;
 }
 .swatch:hover { transform: scale(1.12); box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35); }
+.swatch:disabled { opacity: 0.35; cursor: not-allowed; transform: none; box-shadow: none; }
+
+.rgb-inputs {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rgb-channel {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px 2px 8px;
+  height: 36px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: #141416;
+}
+
+.rgb-channel span {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-fg);
+  font-family: var(--font-mono);
+}
+
+.rgb-channel input[type="number"] {
+  width: 48px;
+  height: 28px;
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  text-align: right;
+}
+
+.rgb-channel input[type="number"]:focus {
+  outline: none;
+}
+
+.field.disabled {
+  opacity: 0.42;
+}
+
+.field.disabled input, .field.disabled button {
+  cursor: not-allowed;
+}
+
+/* Scene Card Edit Pencil */
+.scene-card-wrap {
+  position: relative;
+}
+
+.scene-edit-btn {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 3;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: rgba(20, 20, 22, 0.85);
+  color: var(--muted-fg);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: color 140ms ease, background 140ms ease, border-color 140ms ease;
+}
+
+.scene-edit-btn:hover {
+  color: var(--fg);
+  background: var(--accent-hover);
+  border-color: var(--border-strong);
+}
+
+/* Modal Editor de Cenas */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  animation: fade-in 150ms ease;
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.modal-dialog {
+  width: min(720px, 100%);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-strong);
+  background: #101012;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.82);
+  overflow: hidden;
+  animation: page-in 200ms var(--ease-out-expo);
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.modal-body {
+  padding: 18px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--border);
+  background: rgba(16, 16, 18, 0.95);
+}
+
+.modal-section {
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modal-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+/* Regras de Jogos DualSense */
+.rule-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--muted);
+  border: 1px solid var(--border);
+}
+
+.rule-row.active-game {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.rule-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.rule-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  flex-shrink: 0;
+}
 
 /* DualSense Trigger Zone Visualizer (inspirado no periph/trigger-card.svelte) */
 .zone-bars {
@@ -741,6 +926,74 @@ select:focus, input[type="text"]:focus, input[type="number"]:focus, input[type="
 @keyframes toast-in {
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }
+}
+
+/* DualSense Auxiliary LED Controls */
+.ds-leds-divider {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.led-control-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 13px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+}
+
+.seg-group {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #0d0d0f;
+  gap: 3px;
+}
+
+.seg-btn {
+  border: 0;
+  background: transparent;
+  color: var(--muted-fg);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease;
+}
+
+.seg-btn:hover {
+  color: var(--fg);
+}
+
+.seg-btn.active {
+  background: var(--brand);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.ds-ctrl-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  box-shadow: 0 0 6px currentColor;
+  flex-shrink: 0;
+}
+
+.ds-ctrl-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--muted-fg);
+  font-family: var(--font-mono);
 }
 
 @media (max-width: 820px) {
