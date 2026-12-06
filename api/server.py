@@ -152,7 +152,7 @@ def create_app(
         unsubscribe = manager.subscribe(broadcaster.broadcast_from_thread)
         if auto_connect:
             manager.connect_all(background=True)
-            manager.game_monitor.start()
+            manager.start_background_watchers()
         try:
             yield
         finally:

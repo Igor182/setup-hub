@@ -92,6 +92,7 @@ def run_selftest() -> None:
     assert list(usb_pkt[45:48]) == [0x00, 0x00, 0x00]
 
     # Valida preservação de estado interno + isolamento multi-controle no DualSenseProvider
+    import tempfile
     import providers.dualsense_provider as ds_mod
 
     class _FakeDev:
@@ -136,90 +137,146 @@ def run_selftest() -> None:
         def close_all(self) -> None:
             self.devices.clear()
 
-    prov = DualSenseProvider(reset_on_disconnect=False)
-    fake_hid = _FakeHid()
-    prov._hid = fake_hid  # type: ignore[assignment]
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        state_path = Path(tmp_dir) / "dualsense_state.json"
+        prov = DualSenseProvider(reset_on_disconnect=False, state_file=state_path)
+        fake_hid = _FakeHid()
+        prov._hid = fake_hid  # type: ignore[assignment]
 
-    init_status = prov.get_status().state
-    assert init_status["count"] == 2
-    c1, c2 = init_status["controllers"]
-    assert c1["controller_id"] == "ds_aabbcc112233" and c1["player_leds_mask"] == 0x04 and c1["battery_percent"] == 85
-    assert c2["controller_id"] == "ds_aabbcc445566" and c2["player_leds_mask"] == 0x02 and c2["battery_percent"] == 90
+        init_status = prov.get_status().state
+        assert init_status["count"] == 2
+        c1, c2 = init_status["controllers"]
+        assert c1["controller_id"] == "ds_aabbcc112233" and c1["player_leds_mask"] == 0x04 and c1["battery_percent"] == 85
+        assert c2["controller_id"] == "ds_aabbcc445566" and c2["player_leds_mask"] == 0x02 and c2["battery_percent"] == 90
 
-    # 1) Altera APENAS o DualSense #1 (gatilhos + lightbar + player_led=False + mic_led=pulse)
-    assert prov.set_triggers(preset="shooter", controller_id=c1["controller_id"]) is True
-    assert prov.set_lightbar("#3291ff", controller_id=c1["controller_id"]) is True
-    assert prov.set_leds(player_led=False, controller_id=c1["controller_id"]) is True
-    assert prov.set_leds(mic_led="pulse", controller_id=c1["controller_id"]) is True
+        # 1) Altera APENAS o DualSense #1 (gatilhos + lightbar + player_led=False + mic_led=pulse)
+        assert prov.set_triggers(preset="shooter", controller_id=c1["controller_id"]) is True
+        assert prov.set_lightbar("#3291ff", controller_id=c1["controller_id"]) is True
+        assert prov.set_leds(player_led=False, controller_id=c1["controller_id"]) is True
+        assert prov.set_leds(mic_led="pulse", controller_id=c1["controller_id"]) is True
 
-    # Nenhum pacote foi enviado para o DualSense #2!
-    assert all(cid == c1["controller_id"] for cid, _, _ in fake_hid.sent)
+        # Nenhum pacote foi enviado para o DualSense #2!
+        assert all(cid == c1["controller_id"] for cid, _, _ in fake_hid.sent)
 
-    last_c1 = [pkt for cid, _, pkt in fake_hid.sent if cid == c1["controller_id"]][-1]
-    assert last_c1[3] == VALID_FLAG0_TRIGGERS_ONLY
-    assert last_c1[4] == (VALID_FLAG1_MIC_LED | VALID_FLAG1_LIGHTBAR | VALID_FLAG1_PLAYER_LEDS)
-    assert last_c1[11] == MIC_LED_PULSE
-    assert list(last_c1[13:17]) == [0x02, 40, 120, 200]  # R2 shooter preservado
-    assert list(last_c1[24:27]) == [0x01, 30, 140]  # L2 shooter preservado
-    assert last_c1[46] == PLAYER_LED_OFF
-    assert list(last_c1[47:50]) == [0x32, 0x91, 0xFF]  # Lightbar preservada
+        last_c1 = [pkt for cid, _, pkt in fake_hid.sent if cid == c1["controller_id"]][-1]
+        assert last_c1[3] == VALID_FLAG0_TRIGGERS_ONLY
+        assert last_c1[4] == (VALID_FLAG1_MIC_LED | VALID_FLAG1_LIGHTBAR | VALID_FLAG1_PLAYER_LEDS)
+        assert last_c1[11] == MIC_LED_PULSE
+        assert list(last_c1[13:17]) == [0x02, 40, 120, 200]  # R2 shooter preservado
+        assert list(last_c1[24:27]) == [0x01, 30, 140]  # L2 shooter preservado
+        assert last_c1[46] == PLAYER_LED_OFF
+        assert list(last_c1[47:50]) == [0x32, 0x91, 0xFF]  # Lightbar preservada
 
-    # 2) Altera APENAS o DualSense #2
-    sent_before_c2 = len(fake_hid.sent)
-    assert prov.set_triggers(preset="racing", controller_id=c2["controller_id"]) is True
-    assert prov.set_leds(lightbar="#ff0000", mic_led="on", controller_id=c2["controller_id"]) is True
-    assert all(cid == c2["controller_id"] for cid, _, _ in fake_hid.sent[sent_before_c2:])
+        # Verifica que `dualsense_state.json` persistiu o estado do DualSense #1
+        assert state_path.exists()
+        saved_json = json.loads(state_path.read_text(encoding="utf-8"))
+        saved_c1 = saved_json["controllers"][c1["controller_id"]]
+        assert saved_c1["lightbar"] == "#3291ff"
+        assert saved_c1["mic_led_mode"] == MIC_LED_PULSE
+        assert saved_c1["player_leds_mask"] == PLAYER_LED_OFF
+        assert saved_c1["preset"] == "shooter"
 
-    # Verifica estados totalmente independentes
-    st_both = prov.get_status().state["controllers_map"]
-    assert st_both[c1["controller_id"]]["preset"] == "shooter"
-    assert st_both[c1["controller_id"]]["lightbar"] == "#3291ff"
-    assert st_both[c1["controller_id"]]["mic_led"] == "pulse"
-    assert st_both[c1["controller_id"]]["player_led"] is False
+        # 2) Altera APENAS o DualSense #2
+        sent_before_c2 = len(fake_hid.sent)
+        assert prov.set_triggers(preset="racing", controller_id=c2["controller_id"]) is True
+        assert prov.set_leds(lightbar="#ff0000", mic_led="on", controller_id=c2["controller_id"]) is True
+        assert all(cid == c2["controller_id"] for cid, _, _ in fake_hid.sent[sent_before_c2:])
 
-    assert st_both[c2["controller_id"]]["preset"] == "racing"
-    assert st_both[c2["controller_id"]]["lightbar"] == "#ff0000"
-    assert st_both[c2["controller_id"]]["mic_led"] == "on"
-    assert st_both[c2["controller_id"]]["player_led"] is True
-    assert st_both[c2["controller_id"]]["player_leds_mask"] == 0x02
+        # Verifica estados totalmente independentes
+        st_both = prov.get_status().state["controllers_map"]
+        assert st_both[c1["controller_id"]]["preset"] == "shooter"
+        assert st_both[c1["controller_id"]]["lightbar"] == "#3291ff"
+        assert st_both[c1["controller_id"]]["mic_led"] == "pulse"
+        assert st_both[c1["controller_id"]]["player_led"] is False
 
-    # 3) Renomeação independente
-    renamed = prov.rename_controller(c1["controller_id"], "Controle Branco")
-    assert renamed["name"] == "Controle Branco"
-    assert prov.get_status().state["controllers_map"][c2["controller_id"]]["name"] == "DualSense #2"
+        assert st_both[c2["controller_id"]]["preset"] == "racing"
+        assert st_both[c2["controller_id"]]["lightbar"] == "#ff0000"
+        assert st_both[c2["controller_id"]]["mic_led"] == "on"
+        assert st_both[c2["controller_id"]]["player_led"] is True
+        assert st_both[c2["controller_id"]]["player_leds_mask"] == 0x02
 
-    # 4) Desligamento Bluetooth seletivo apenas do DualSense #1 (MAC específico, preservando #2)
-    bth_calls: list[dict] = []
-    orig_bth_fn = ds_mod.disconnect_dualsense_bluetooth_windows
+        # 3) Renomeação independente
+        renamed = prov.rename_controller(c1["controller_id"], "Controle Branco")
+        assert renamed["name"] == "Controle Branco"
+        assert prov.get_status().state["controllers_map"][c2["controller_id"]]["name"] == "DualSense #2"
 
-    def _fake_bth_disconnect(known_hid_paths=None, *, target_macs=None, strict_target=False):
-        bth_calls.append(
-            {
-                "paths": list(known_hid_paths or []),
-                "target_macs": list(target_macs or []),
-                "strict_target": strict_target,
-            }
+        # 4) Desligamento Bluetooth seletivo apenas do DualSense #1 (MAC específico, preservando #2)
+        bth_calls: list[dict] = []
+        orig_bth_fn = ds_mod.disconnect_dualsense_bluetooth_windows
+
+        def _fake_bth_disconnect(known_hid_paths=None, *, target_macs=None, strict_target=False):
+            bth_calls.append(
+                {
+                    "paths": list(known_hid_paths or []),
+                    "target_macs": list(target_macs or []),
+                    "strict_target": strict_target,
+                }
+            )
+            return {"disconnected": True, "devices": [{"name": "DualSense", "mac": "AA:BB:CC:11:22:33"}], "error": None}
+
+        ds_mod.disconnect_dualsense_bluetooth_windows = _fake_bth_disconnect
+        try:
+            res_off = prov.power_off_bluetooth(controller_id=c1["controller_id"])
+        finally:
+            ds_mod.disconnect_dualsense_bluetooth_windows = orig_bth_fn
+
+        assert res_off["disconnected"] is True
+        assert len(bth_calls) == 1
+        assert bth_calls[0]["strict_target"] is True
+        assert bth_calls[0]["target_macs"] == ["AA:BB:CC:11:22:33"]
+        assert fake_hid.closed_paths == [r"\\?\hid#bt#dev_aabbcc112233"]
+        # DualSense #2 continua conectado e intacto!
+        after_off = prov.get_status().state
+        assert after_off["count"] == 1
+        assert after_off["controllers"][0]["controller_id"] == c2["controller_id"]
+        assert after_off["controllers"][0]["preset"] == "racing"
+
+        # 5) Auto-Detecção (Hot-Plug) + Restauração Automática ao religar DualSense #1
+        hotplug_events: list[tuple[list[str], list[str]]] = []
+        prov2 = DualSenseProvider(
+            reset_on_disconnect=False,
+            state_file=state_path,
+            on_hotplug_change=lambda conn, disc: hotplug_events.append((conn, disc)),
         )
-        return {"disconnected": True, "devices": [{"name": "DualSense", "mac": "AA:BB:CC:11:22:33"}], "error": None}
+        fake_hid2 = _FakeHid()
+        fake_hid2.devices = []  # Começa sem nenhum controle ligado
+        prov2._hid = fake_hid2  # type: ignore[assignment]
 
-    ds_mod.disconnect_dualsense_bluetooth_windows = _fake_bth_disconnect
-    try:
-        res_off = prov.power_off_bluetooth(controller_id=c1["controller_id"])
-    finally:
-        ds_mod.disconnect_dualsense_bluetooth_windows = orig_bth_fn
+        conn0, disc0 = prov2.poll_hotplug_once(stabilize_delay_s=0.0)
+        assert conn0 == [] and disc0 == []
+        assert prov2.get_status().connected is False
 
-    assert res_off["disconnected"] is True
-    assert len(bth_calls) == 1
-    assert bth_calls[0]["strict_target"] is True
-    assert bth_calls[0]["target_macs"] == ["AA:BB:CC:11:22:33"]
-    assert fake_hid.closed_paths == [r"\\?\hid#bt#dev_aabbcc112233"]
-    # DualSense #2 continua conectado e intacto!
-    after_off = prov.get_status().state
-    assert after_off["count"] == 1
-    assert after_off["controllers"][0]["controller_id"] == c2["controller_id"]
-    assert after_off["controllers"][0]["preset"] == "racing"
+        # Usuário liga o DualSense #1 -> hot-plug detecta e restaura automaticamente a partir do `dualsense_state.json`
+        reconnected_dev1 = _FakeDev("bluetooth", r"\\?\hid#bt#dev_aabbcc112233", "aabbcc112233", 82)
+        fake_hid2.devices = [reconnected_dev1]
+        conn1, disc1 = prov2.poll_hotplug_once(stabilize_delay_s=0.0)
+        assert conn1 == [c1["controller_id"]] and disc1 == []
+        assert len(hotplug_events) == 1 and hotplug_events[-1][0] == [c1["controller_id"]]
 
-    print("[OK] Selftest Multi-DualSense (BT 0x31 + CRC-32 + USB 0x02 + LEDs + Estados Independentes + Disconnect MAC) passou!")
+        # Deve ter enviado setup da Lightbar + pacote com a cor #3291ff, mic_led=pulse, player_led=0x00 e preset=shooter!
+        restored_pkts = [pkt for cid, _, pkt in fake_hid2.sent if cid == c1["controller_id"]]
+        assert len(restored_pkts) >= 2  # lightbar setup + output report restaurado
+        restored_out = restored_pkts[-1]
+        assert restored_out[3] == VALID_FLAG0_TRIGGERS_ONLY
+        assert restored_out[4] == (VALID_FLAG1_MIC_LED | VALID_FLAG1_LIGHTBAR | VALID_FLAG1_PLAYER_LEDS)
+        assert restored_out[11] == MIC_LED_PULSE
+        assert restored_out[46] == PLAYER_LED_OFF
+        assert list(restored_out[47:50]) == [0x32, 0x91, 0xFF]
+
+        # Segundo ciclo sem mudança NÃO reenvia pacotes desnecessários
+        sent_count_after_restore = len(fake_hid2.sent)
+        conn2, disc2 = prov2.poll_hotplug_once(stabilize_delay_s=0.0)
+        assert conn2 == [] and disc2 == []
+        assert len(fake_hid2.sent) == sent_count_after_restore
+
+        # Usuário desliga o controle -> hot-plug remove automaticamente da lista ativa
+        fake_hid2.devices = []
+        conn3, disc3 = prov2.poll_hotplug_once(stabilize_delay_s=0.0)
+        assert conn3 == [] and disc3 == [c1["controller_id"]]
+        assert prov2.get_status().connected is False
+        assert prov2.get_status().state["count"] == 0
+
+    print("[OK] Selftest Multi-DualSense + Hot-Plug + Restauração Automática (`dualsense_state.json`) passou!")
 
 
 def main() -> int:

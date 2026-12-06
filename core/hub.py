@@ -50,6 +50,33 @@ class SetupHubManager:
             self.providers.get("dualsense"),
             on_change=self._on_game_monitor_change,
         )
+        ds_provider = self.providers.get("dualsense")
+        if isinstance(ds_provider, DualSenseProvider):
+            ds_provider.set_hotplug_callback(self._on_dualsense_hotplug)
+
+    def _on_dualsense_hotplug(self, connected_ids: list[str], _disconnected_ids: list[str]) -> None:
+        if connected_ids:
+            try:
+                self.game_monitor.apply_active_game_to_controllers(connected_ids)
+            except Exception:
+                pass
+        if "dualsense" in self.providers:
+            try:
+                st = self.get_provider_status("dualsense", refresh_hardware=False)
+                self._emit_event("provider_updated", st)
+            except Exception:
+                pass
+
+    def start_background_watchers(self) -> None:
+        """Inicia o monitor de jogos e a auto-detecção (hot-plug 1.5s) do DualSense."""
+        self.game_monitor.start()
+        ds_provider = self.providers.get("dualsense")
+        if isinstance(ds_provider, DualSenseProvider):
+            ds_provider.start_hotplug_watcher(
+                poll_interval_s=1.5,
+                stabilize_delay_s=0.4,
+                on_change=self._on_dualsense_hotplug,
+            )
 
     def _on_game_monitor_change(self, game_state: dict[str, Any]) -> None:
         self._emit_event("game_profiles_updated", game_state)
@@ -362,6 +389,9 @@ class SetupHubManager:
 
     def shutdown(self) -> None:
         self.game_monitor.stop()
+        ds_provider = self.providers.get("dualsense")
+        if isinstance(ds_provider, DualSenseProvider):
+            ds_provider.stop_hotplug_watcher()
         self.debouncer.shutdown()
         for provider in self.providers.values():
             try:

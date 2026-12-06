@@ -12,6 +12,7 @@ snapshot.json
 tuya-raw.json
 scenes_config.json
 game_profiles.json
+dualsense_state.json
 captura_completa.json
 
 # Python

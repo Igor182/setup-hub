@@ -12,12 +12,14 @@ from ctypes import wintypes
 from dataclasses import dataclass, field
 from enum import IntEnum
 import hashlib
+import json
+from pathlib import Path
 import re
 import struct
 import sys
 import threading
 import zlib
-from typing import Any
+from typing import Any, Callable
 
 from .base import BaseProvider, ProviderStatus
 
@@ -36,6 +38,13 @@ USB_OUTPUT_REPORT_LENGTH = 48
 USB_REPORT_ID = 0x02
 
 CALIBRATION_FEATURE_REPORT_ID = 0x05
+
+DEFAULT_APP_DIR = (
+    Path(sys.executable).resolve().parent
+    if getattr(sys, "frozen", False)
+    else Path(__file__).resolve().parent.parent
+)
+DEFAULT_DUALSENSE_STATE_FILE = DEFAULT_APP_DIR / "dualsense_state.json"
 
 # Valid Flag 0: bit2 = R2 trigger (0x04), bit3 = L2 trigger (0x08).
 # Bits 0x01 / 0x02 (rumble) ficam zerados para não conflitar com Steam/jogos.
@@ -1221,11 +1230,14 @@ class DualSenseProvider(BaseProvider):
         *,
         reset_on_disconnect: bool = True,
         nicknames: dict[str, str] | None = None,
+        state_file: Path | str | None = None,
+        on_hotplug_change: Callable[[list[str], list[str]], None] | None = None,
     ) -> None:
         self._hid = _Win32DualSenseHid()
         self._builder = DualSensePacketBuilder()
         self._reset_on_disconnect = reset_on_disconnect
         self._lock = threading.RLock()
+        self.state_file: Path = Path(state_file) if state_file is not None else DEFAULT_DUALSENSE_STATE_FILE
 
         # Estado independente por controle (`controllers[controller_id]`)
         self.controllers: dict[str, DualSenseControllerState] = {}
@@ -1233,6 +1245,9 @@ class DualSenseProvider(BaseProvider):
         self._custom_names: dict[str, str] = {
             str(k): str(v).strip() for k, v in (nicknames or {}).items() if str(v).strip()
         }
+
+        # Estado persistido em `dualsense_state.json` (por controller_id, slot #1/#2 e default)
+        self._persisted_state: dict[str, Any] = self._load_persisted_state()
 
         # Fallback global quando nenhum controle estiver conectado
         self._fallback_preset: str = "off"
@@ -1242,10 +1257,304 @@ class DualSenseProvider(BaseProvider):
         self._fallback_lightbar_hex: str | None = None
         self._fallback_mic_led_mode: int = MIC_LED_OFF
         self._fallback_player_leds_mask: int = PLAYER_LED_P1
+        self._hydrate_fallback_from_persisted()
 
         self._keep_alive_stop = threading.Event()
         self._keep_alive_thread: threading.Thread | None = None
         self._keep_alive_ms: int = 0
+
+        # Auto-detecção (Hot-Plug) e controle de restauração por sessão
+        self._restored_session_ids: set[str] = set()
+        self._on_hotplug_change: Callable[[list[str], list[str]], None] | None = on_hotplug_change
+        self._hotplug_stop = threading.Event()
+        self._hotplug_thread: threading.Thread | None = None
+        self._hotplug_interval_s: float = 1.5
+        self._hotplug_stabilize_s: float = 0.4
+
+    def set_hotplug_callback(
+        self,
+        callback: Callable[[list[str], list[str]], None] | None,
+    ) -> None:
+        with self._lock:
+            self._on_hotplug_change = callback
+
+    def _load_persisted_state(self) -> dict[str, Any]:
+        empty: dict[str, Any] = {"default": {}, "controllers": {}, "slots": {}}
+        if not self.state_file.exists():
+            return empty
+        try:
+            raw = json.loads(self.state_file.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return {
+                    "default": dict(raw.get("default") or {}) if isinstance(raw.get("default"), dict) else {},
+                    "controllers": dict(raw.get("controllers") or {}) if isinstance(raw.get("controllers"), dict) else {},
+                    "slots": dict(raw.get("slots") or {}) if isinstance(raw.get("slots"), dict) else {},
+                }
+        except Exception:
+            pass
+        return empty
+
+    def _save_persisted_state_locked(self) -> None:
+        try:
+            self.state_file.parent.mkdir(parents=True, exist_ok=True)
+            self.state_file.write_text(
+                json.dumps(self._persisted_state, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def _hydrate_fallback_from_persisted(self) -> None:
+        default_rec = self._persisted_state.get("default")
+        if not isinstance(default_rec, dict) or not default_rec:
+            return
+        if default_rec.get("lightbar"):
+            try:
+                rgb = parse_hex_color(default_rec["lightbar"])
+                self._fallback_lightbar_rgb = rgb
+                self._fallback_lightbar_hex = "#{:02x}{:02x}{:02x}".format(*rgb)
+            except ValueError:
+                pass
+        if default_rec.get("mic_led_mode") is not None:
+            try:
+                self._fallback_mic_led_mode = parse_mic_led_mode(default_rec["mic_led_mode"])
+            except ValueError:
+                pass
+        if default_rec.get("player_leds_mask") is not None:
+            try:
+                self._fallback_player_leds_mask = parse_player_leds_mask(default_rec["player_leds_mask"])
+            except ValueError:
+                pass
+        if default_rec.get("preset"):
+            self._fallback_preset = str(default_rec["preset"])
+        if isinstance(default_rec.get("l2"), dict):
+            self._fallback_l2 = TriggerEffect.from_dict(default_rec["l2"])
+        if isinstance(default_rec.get("r2"), dict):
+            self._fallback_r2 = TriggerEffect.from_dict(default_rec["r2"])
+
+    @staticmethod
+    def _build_persisted_record(
+        *,
+        lightbar_rgb: tuple[int, int, int] | None,
+        lightbar_hex: str | None,
+        mic_led_mode: int,
+        player_leds_mask: int,
+        preset: str,
+        l2: TriggerEffect,
+        r2: TriggerEffect,
+        name: str | None = None,
+        slot_key: str | None = None,
+    ) -> dict[str, Any]:
+        rec: dict[str, Any] = {
+            "lightbar": lightbar_hex,
+            "lightbar_rgb": list(lightbar_rgb) if lightbar_rgb is not None else None,
+            "mic_led_mode": int(mic_led_mode),
+            "player_leds_mask": int(player_leds_mask),
+            "preset": str(preset or "off"),
+            "l2": l2.to_dict(),
+            "r2": r2.to_dict(),
+        }
+        if name:
+            rec["name"] = name
+        if slot_key:
+            rec["slot_key"] = slot_key
+        return rec
+
+    def _persist_controller_locked(
+        self,
+        ctrl: DualSenseControllerState,
+        *,
+        also_default: bool = False,
+    ) -> None:
+        slot_key = f"#{ctrl.slot}"
+        rec = self._build_persisted_record(
+            lightbar_rgb=ctrl.lightbar_rgb,
+            lightbar_hex=ctrl.lightbar_hex,
+            mic_led_mode=ctrl.mic_led_mode,
+            player_leds_mask=ctrl.player_leds_mask,
+            preset=ctrl.preset,
+            l2=ctrl.l2_effect,
+            r2=ctrl.r2_effect,
+            name=ctrl.name,
+            slot_key=slot_key,
+        )
+        self._persisted_state.setdefault("controllers", {})[ctrl.controller_id] = dict(rec)
+        self._persisted_state.setdefault("slots", {})[slot_key] = dict(rec)
+        if also_default:
+            default_rec = dict(rec)
+            default_rec.pop("name", None)
+            default_rec.pop("slot_key", None)
+            self._persisted_state["default"] = default_rec
+        self._save_persisted_state_locked()
+
+    def _persist_fallback_locked(self, *, controller_id: str | None = None) -> None:
+        rec = self._build_persisted_record(
+            lightbar_rgb=self._fallback_lightbar_rgb,
+            lightbar_hex=self._fallback_lightbar_hex,
+            mic_led_mode=self._fallback_mic_led_mode,
+            player_leds_mask=self._fallback_player_leds_mask,
+            preset=self._fallback_preset,
+            l2=self._fallback_l2,
+            r2=self._fallback_r2,
+        )
+        if controller_id and str(controller_id).strip().lower() != "all":
+            self._persisted_state.setdefault("controllers", {})[str(controller_id).strip()] = dict(rec)
+        else:
+            self._persisted_state["default"] = dict(rec)
+        self._save_persisted_state_locked()
+
+    def _resolve_saved_record_locked(self, ctrl: DualSenseControllerState) -> dict[str, Any] | None:
+        controllers_map = self._persisted_state.get("controllers") or {}
+        slots_map = self._persisted_state.get("slots") or {}
+        default_rec = self._persisted_state.get("default") or {}
+
+        for cand in (
+            controllers_map.get(ctrl.controller_id),
+            slots_map.get(f"#{ctrl.slot}"),
+            default_rec,
+        ):
+            if isinstance(cand, dict) and cand:
+                return cand
+        return None
+
+    @staticmethod
+    def _apply_saved_record_locked(ctrl: DualSenseControllerState, record: dict[str, Any]) -> bool:
+        applied_any = False
+        lb_val = record.get("lightbar") or record.get("lightbar_rgb")
+        if lb_val is not None:
+            try:
+                rgb = parse_hex_color(lb_val)
+                ctrl.lightbar_rgb = rgb
+                ctrl.lightbar_hex = "#{:02x}{:02x}{:02x}".format(*rgb)
+                applied_any = True
+            except ValueError:
+                pass
+
+        if record.get("mic_led_mode") is not None:
+            try:
+                ctrl.mic_led_mode = parse_mic_led_mode(record["mic_led_mode"])
+                applied_any = True
+            except ValueError:
+                pass
+
+        if record.get("player_leds_mask") is not None:
+            try:
+                ctrl.player_leds_mask = parse_player_leds_mask(
+                    record["player_leds_mask"],
+                    default_on_mask=ctrl.default_player_leds_mask,
+                )
+                applied_any = True
+            except ValueError:
+                pass
+
+        preset_key = str(record.get("preset") or "").strip().lower()
+        if preset_key and preset_key in TRIGGER_PRESETS:
+            preset_def = TRIGGER_PRESETS[preset_key]
+            ctrl.preset = preset_key
+            ctrl.l2_effect = TriggerEffect.from_dict(preset_def["l2"])
+            ctrl.r2_effect = TriggerEffect.from_dict(preset_def["r2"])
+            applied_any = True
+        elif isinstance(record.get("l2"), dict) or isinstance(record.get("r2"), dict):
+            if isinstance(record.get("l2"), dict):
+                ctrl.l2_effect = TriggerEffect.from_dict(record["l2"])
+            if isinstance(record.get("r2"), dict):
+                ctrl.r2_effect = TriggerEffect.from_dict(record["r2"])
+            ctrl.preset = preset_key or "custom"
+            applied_any = True
+
+        return applied_any
+
+    def start_hotplug_watcher(
+        self,
+        *,
+        poll_interval_s: float = 1.5,
+        stabilize_delay_s: float = 0.4,
+        on_change: Callable[[list[str], list[str]], None] | None = None,
+    ) -> None:
+        """Inicia thread leve de auto-detecção (hot-plug) a cada 1.5s com restauração automática."""
+        with self._lock:
+            if on_change is not None:
+                self._on_hotplug_change = on_change
+            self._hotplug_interval_s = max(0.3, float(poll_interval_s))
+            self._hotplug_stabilize_s = max(0.0, float(stabilize_delay_s))
+            if self._hotplug_thread is not None and self._hotplug_thread.is_alive():
+                return
+            self._hotplug_stop.clear()
+            self._hotplug_thread = threading.Thread(
+                target=self._hotplug_loop,
+                name="dualsense-hotplug-watcher",
+                daemon=True,
+            )
+            self._hotplug_thread.start()
+
+    def stop_hotplug_watcher(self) -> None:
+        self._hotplug_stop.set()
+        with self._lock:
+            t = self._hotplug_thread
+            self._hotplug_thread = None
+        if t is not None and t.is_alive():
+            t.join(timeout=1.5)
+
+    def _hotplug_loop(self) -> None:
+        while not self._hotplug_stop.is_set():
+            try:
+                self.poll_hotplug_once(stabilize_delay_s=self._hotplug_stabilize_s)
+            except Exception:
+                pass
+            if self._hotplug_stop.wait(timeout=self._hotplug_interval_s):
+                break
+
+    def poll_hotplug_once(
+        self,
+        *,
+        stabilize_delay_s: float | None = None,
+    ) -> tuple[list[str], list[str]]:
+        """Executa 1 ciclo de detecção hot-plug, restaura estado salvo e notifica mudanças.
+
+        Retorna `(restored_or_connected_ids, disconnected_ids)`.
+        """
+        delay = self._hotplug_stabilize_s if stabilize_delay_s is None else max(0.0, float(stabilize_delay_s))
+
+        with self._lock:
+            prev_connected = set(self._dev_by_id.keys())
+            self._hid.refresh()
+            self._sync_controllers_locked()
+            curr_connected = set(self._dev_by_id.keys())
+
+            disconnected = sorted(prev_connected - curr_connected)
+            for cid in disconnected:
+                self._restored_session_ids.discard(cid)
+
+            newly_connected = sorted(curr_connected - prev_connected)
+            needs_restore = sorted(curr_connected - self._restored_session_ids)
+
+        if needs_restore:
+            # Aguarda ~400ms para o Windows estabilizar a interface HID Bluetooth/USB
+            if delay > 0:
+                if self._hotplug_stop.wait(timeout=delay):
+                    return ([], disconnected)
+
+            with self._lock:
+                for cid in needs_restore:
+                    ctrl = self.controllers.get(cid)
+                    dev = self._dev_by_id.get(cid)
+                    if ctrl is None or dev is None or not ctrl.connected:
+                        continue
+                    saved = self._resolve_saved_record_locked(ctrl)
+                    if saved and self._apply_saved_record_locked(ctrl, saved):
+                        self._send_controller_state_locked(ctrl, dev)
+                    self._restored_session_ids.add(cid)
+
+        changed_connected = sorted(set(newly_connected) | set(needs_restore))
+        if changed_connected or disconnected:
+            cb = self._on_hotplug_change
+            if cb is not None:
+                try:
+                    cb(changed_connected, disconnected)
+                except Exception:
+                    pass
+
+        return (changed_connected, disconnected)
 
     @staticmethod
     def list_presets() -> dict[str, dict[str, Any]]:
@@ -1618,6 +1927,7 @@ class DualSenseProvider(BaseProvider):
                 _ = parse_player_leds_mask(player_raw)
 
             do_reset = bool(payload.get("reset"))
+            persist = bool(payload.get("persist", True))
             should_send = any(
                 [
                     do_reset,
@@ -1630,7 +1940,7 @@ class DualSenseProvider(BaseProvider):
                 ]
             )
 
-            # Se nenhum controle estiver conectado, atualiza o fallback global e retorna False
+            # Se nenhum controle estiver conectado, atualiza o fallback global (e persiste preferência)
             if not targets:
                 if do_reset:
                     self._stop_keep_alive()
@@ -1652,9 +1962,12 @@ class DualSenseProvider(BaseProvider):
                     self._fallback_mic_led_mode = parsed_mic
                 if has_player_led:
                     self._fallback_player_leds_mask = parse_player_leds_mask(player_raw)
+                if should_send and persist:
+                    self._persist_fallback_locked(controller_id=controller_id)
                 return False
 
-            if do_reset and (not controller_id or str(controller_id).strip().lower() == "all"):
+            is_global_target = not controller_id or str(controller_id).strip().lower() == "all"
+            if do_reset and is_global_target:
                 self._stop_keep_alive()
 
             any_ok = not should_send
@@ -1685,6 +1998,9 @@ class DualSenseProvider(BaseProvider):
                 if should_send:
                     if self._send_controller_state_locked(ctrl, dev):
                         any_ok = True
+                    self._restored_session_ids.add(ctrl.controller_id)
+                    if persist:
+                        self._persist_controller_locked(ctrl, also_default=is_global_target)
 
             if "keep_alive_ms" in payload:
                 interval = int(payload["keep_alive_ms"] or 0)
@@ -1805,6 +2121,7 @@ class DualSenseProvider(BaseProvider):
 
                 self._hid.close_device(dev.device_path)
                 self._dev_by_id.pop(ctrl.controller_id, None)
+                self._restored_session_ids.discard(ctrl.controller_id)
                 ctrl.connected = False
                 ctrl.preset = "off"
                 ctrl.l2_effect = TriggerEffect("off")
@@ -1840,6 +2157,7 @@ class DualSenseProvider(BaseProvider):
 
             self._hid.close_all()
             self._dev_by_id.clear()
+            self._restored_session_ids.clear()
             return disconnect_dualsense_bluetooth_windows(
                 known_hid_paths=known_paths,
                 target_macs=target_macs,
@@ -1847,6 +2165,7 @@ class DualSenseProvider(BaseProvider):
             )
 
     def disconnect(self) -> None:
+        self.stop_hotplug_watcher()
         with self._lock:
             self._stop_keep_alive()
             if self._reset_on_disconnect and self._hid.devices:
@@ -1862,5 +2181,6 @@ class DualSenseProvider(BaseProvider):
                         pass
             self._hid.close_all()
             self._dev_by_id.clear()
+            self._restored_session_ids.clear()
             for ctrl in self.controllers.values():
                 ctrl.connected = False

@@ -226,7 +226,13 @@ function renderScenesView() {
   const deviceCards = [
     { id: "smart_lamp", label: "Lâmpadas Smart", sub: `${providers.smart_lamp?.state?.connected_count ?? 0}/${providers.smart_lamp?.state?.lamp_count ?? 0} na LAN` },
     { id: "tdagger_bora", label: "T-Dagger Bora RGB", sub: providers.tdagger_bora?.connected ? "USB HID (MI_01)" : "Desconectado" },
-    { id: "dualsense", label: "Sony DualSense", sub: providers.dualsense?.connected ? `${providers.dualsense.connection_type.toUpperCase()}` : "Desconectado" },
+    {
+      id: "dualsense",
+      label: "Sony DualSense",
+      sub: providers.dualsense?.connected
+        ? `${providers.dualsense.state?.count || 1} controle(s) · ${String(providers.dualsense.connection_type || "").toUpperCase()}`
+        : "Desconectado",
+    },
     { id: "rgb_universal", label: "OpenRGB SDK", sub: providers.rgb_universal?.connected ? `${providers.rgb_universal.state?.device_count ?? 0} dispositivo(s)` : "Servidor fechado" },
   ];
 
@@ -1969,15 +1975,79 @@ $$(".nav-item").forEach((btn) => {
   btn.onclick = async () => {
     state.tab = btn.dataset.tab;
     state.lampSubMode = null;
-    if (state.tab === "dualsense" && !state.runningProcesses.length) {
-      client.getRunningProcesses().then((res) => {
-        state.runningProcesses = res.processes || [];
-        if (state.tab === "dualsense") renderMain();
-      }).catch(() => {});
+    if (state.tab === "dualsense") {
+      pollDualSenseStatus();
+      if (!state.runningProcesses.length) {
+        client.getRunningProcesses().then((res) => {
+          state.runningProcesses = res.processes || [];
+          if (state.tab === "dualsense") renderMain();
+        }).catch(() => {});
+      }
     }
     renderMain();
   };
 });
+
+let dsPollInFlight = false;
+
+function dualSenseStatusSignature(dsProvider) {
+  if (!dsProvider) return "";
+  const st = dsProvider.state || {};
+  const ctrls = (st.controllers || []).map((c) => [
+    c.controller_id,
+    c.name,
+    c.transport,
+    c.battery_percent,
+    c.lightbar,
+    c.preset,
+    c.mic_led,
+    c.player_leds_mask,
+  ]);
+  return JSON.stringify({
+    connected: Boolean(dsProvider.connected),
+    count: st.count || ctrls.length,
+    lightbar: st.lightbar,
+    preset: st.preset,
+    mic_led: st.mic_led,
+    player_leds_mask: st.player_leds_mask,
+    ctrls,
+  });
+}
+
+async function pollDualSenseStatus() {
+  if (dsPollInFlight || document.hidden) return;
+  dsPollInFlight = true;
+  try {
+    const prevSig = dualSenseStatusSignature(state.snapshot.providers.dualsense);
+    const prevConn = Boolean(state.snapshot.providers.dualsense?.connected);
+    const next = await client.getDualSenseStatus(null, false);
+    if (!next || !next.provider_id) return;
+
+    state.snapshot.providers.dualsense = next;
+    const nextSig = dualSenseStatusSignature(next);
+    const nextConn = Boolean(next.connected);
+    updateChrome();
+
+    if (nextSig !== prevSig) {
+      const activeEl = document.activeElement;
+      const isEditingControl = activeEl && (
+        (activeEl.tagName === "INPUT" && ["range", "number", "color", "text"].includes(activeEl.type))
+        || activeEl.tagName === "SELECT"
+      );
+      if (state.tab === "dualsense" && !isEditingControl) {
+        renderMain();
+      } else if (state.tab === "scenes" && prevConn !== nextConn && !state.editingSceneId) {
+        renderMain();
+      }
+    }
+  } catch {
+    // Silencioso durante polling automático em segundo plano
+  } finally {
+    dsPollInFlight = false;
+  }
+}
+
+setInterval(pollDualSenseStatus, 2000);
 
 $("#btn-master-off").onclick = triggerMasterOff;
 $("#btn-refresh-all").onclick = async () => {

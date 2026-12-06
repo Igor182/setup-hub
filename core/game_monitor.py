@@ -214,6 +214,7 @@ class DualSenseGameMonitor:
             payload: dict[str, Any] = {
                 "preset": str(matched_meta.get("preset") or "off"),
                 "controller_id": target_ctrl,
+                "persist": False,
             }
             if matched_meta.get("lightbar"):
                 payload["lightbar"] = str(matched_meta["lightbar"])
@@ -238,6 +239,35 @@ class DualSenseGameMonitor:
         self._notify()
         return True
 
+    def apply_active_game_to_controllers(self, controller_ids: list[str]) -> bool:
+        """Se um jogo mapeado já estiver aberto, aplica seus gatilhos aos controles recém-conectados."""
+        if not controller_ids or self._provider is None:
+            return False
+        with self._lock:
+            active = dict(self._active_game_info) if self._active_game_info else None
+        if not active:
+            return False
+
+        rule_target = str(active.get("controller_id") or "all").strip() or "all"
+        matched_ids = (
+            list(controller_ids)
+            if rule_target.lower() == "all"
+            else [cid for cid in controller_ids if cid.lower() == rule_target.lower()]
+        )
+        if not matched_ids:
+            return False
+
+        for cid in matched_ids:
+            payload: dict[str, Any] = {
+                "preset": str(active.get("preset") or "off"),
+                "controller_id": cid,
+                "persist": False,
+            }
+            if active.get("lightbar"):
+                payload["lightbar"] = str(active["lightbar"])
+            self._apply_payload(payload)
+        return True
+
     def _apply_payload(self, payload: dict[str, Any]) -> None:
         if self._provider is None:
             return
@@ -250,7 +280,7 @@ class DualSenseGameMonitor:
         if self._provider is None:
             return
         try:
-            payload: dict[str, Any] = {"reset": True}
+            payload: dict[str, Any] = {"reset": True, "persist": False}
             if controller_id and controller_id != "all":
                 payload["controller_id"] = controller_id
             self._provider.set_state(payload)

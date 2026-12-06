@@ -128,6 +128,7 @@ def run_phase4_tests() -> None:
                 "sel-gp-controller",
                 "ed-ds-controller",
                 "btn-ds-rename",
+                "pollDualSenseStatus",
             ):
                 assert needle in r_js.text, f"Trecho ausente em app.js: {needle}"
 

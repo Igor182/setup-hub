@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Empacota o Setup Hub em dist\SetupHub.exe, cria o atalho no Menu Iniciar
     e atualiza o registro de Autostart do Windows para apontar para o .exe compilado.
@@ -17,15 +17,15 @@ $PyInstallerExe = Join-Path $ProjectRoot ".venv\Scripts\pyinstaller.exe"
 
 if (-not $SkipCompile) {
     if (-not (Test-Path $PythonExe)) {
-        throw "Ambiente virtual .venv não encontrado em $PythonExe."
+        throw "Ambiente virtual .venv nao encontrado em $PythonExe."
     }
     if (-not (Test-Path $PyInstallerExe)) {
-        throw "PyInstaller não encontrado em $PyInstallerExe. Execute: .venv\Scripts\python.exe -m pip install pyinstaller"
+        throw "PyInstaller nao encontrado em $PyInstallerExe. Execute: .venv\Scripts\python.exe -m pip install pyinstaller"
     }
 
-    Write-Host "=== [1/4] Garantindo ícones oficiais (assets\icon.ico e assets\icon.png) ===" -ForegroundColor Cyan
+    Write-Host "=== [1/4] Garantindo icones oficiais (assets\icon.ico e assets\icon.png) ===" -ForegroundColor Cyan
     & $PythonExe (Join-Path $ProjectRoot "scripts\generate_icon.py")
-    if ($LASTEXITCODE -ne 0) { throw "Falha ao gerar ícones." }
+    if ($LASTEXITCODE -ne 0) { throw "Falha ao gerar icones." }
 
     $IconPath = Join-Path $ProjectRoot "assets\icon.ico"
 
@@ -60,19 +60,19 @@ if (-not $SkipCompile) {
     )
 
     & $PyInstallerExe @PyInstallerArgs
-    if ($LASTEXITCODE -ne 0) { throw "PyInstaller falhou com código $LASTEXITCODE." }
+    if ($LASTEXITCODE -ne 0) { throw "PyInstaller falhou com codigo $LASTEXITCODE." }
 } else {
-    Write-Host "=== [1-2/4] Pulando compilação (-SkipCompile) ===" -ForegroundColor DarkGray
+    Write-Host "=== [1-2/4] Pulando compilacao (-SkipCompile) ===" -ForegroundColor DarkGray
 }
 
 $DistDir = Join-Path $ProjectRoot "dist"
 $ExePath = Join-Path $DistDir "SetupHub.exe"
 if (-not (Test-Path $ExePath)) {
-    throw "Executável esperado não encontrado: $ExePath"
+    throw "Executavel esperado nao encontrado: $ExePath"
 }
 
 # Copia arquivos de dados locais ao lado de dist\SetupHub.exe (sem sobrescrever configs existentes em dist\)
-foreach ($DataFile in @("devices.json", "scenes_config.json", "game_profiles.json", ".env")) {
+foreach ($DataFile in @("devices.json", "scenes_config.json", "game_profiles.json", "dualsense_state.json", ".env")) {
     $Src = Join-Path $ProjectRoot $DataFile
     $Dst = Join-Path $DistDir $DataFile
     if ((Test-Path $Src) -and (-not (Test-Path $Dst))) {
@@ -89,11 +89,11 @@ $Shortcut = $WshShell.CreateShortcut($ShortcutPath)
 $Shortcut.TargetPath = $ExePath
 $Shortcut.WorkingDirectory = $DistDir
 $Shortcut.IconLocation = "$ExePath,0"
-$Shortcut.Description = "Setup Hub — Centralizador de Periféricos & Automação"
+$Shortcut.Description = "Setup Hub - Centralizador de Perifericos e Automacao"
 $Shortcut.Save()
 Write-Host "  -> Atalho criado em: $ShortcutPath" -ForegroundColor Green
 
-Write-Host "=== [4/4] Atualizando inicialização automática (Autostart) ===" -ForegroundColor Cyan
+Write-Host "=== [4/4] Atualizando inicializacao automatica (Autostart) ===" -ForegroundColor Cyan
 $RunKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $CurrentAuto = Get-ItemProperty -Path $RunKey -Name "SetupHub" -ErrorAction SilentlyContinue
 if ($EnableAutostart -or $null -ne $CurrentAuto) {
@@ -101,7 +101,7 @@ if ($EnableAutostart -or $null -ne $CurrentAuto) {
     Set-ItemProperty -Path $RunKey -Name "SetupHub" -Value $AutoCmd
     Write-Host "  -> Registro HKCU\...\Run\SetupHub atualizado para: $AutoCmd" -ForegroundColor Green
 } else {
-    Write-Host "  -> Autostart desativado (ative na aba Configurações do app ou rode .\build.ps1 -EnableAutostart)." -ForegroundColor Yellow
+    Write-Host "  -> Autostart desativado (ative na aba Configuracoes do app ou rode .\build.ps1 -EnableAutostart)." -ForegroundColor Yellow
 }
 
-Write-Host "`n[OK] Build concluído com sucesso! Executável pronto em: $ExePath" -ForegroundColor Green
+Write-Host "`n[OK] Build concluido com sucesso! Executavel pronto em: $ExePath" -ForegroundColor Green
