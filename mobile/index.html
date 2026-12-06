@@ -1,0 +1,619 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#09090b" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>Setup Hub Luzes</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png" />
+  <link rel="apple-touch-icon" href="/assets/icon-192.png" />
+  <style>
+    :root {
+      --bg: #09090b;
+      --card: #121215;
+      --card-hover: #18181c;
+      --muted: #1b1b1f;
+      --border: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.18);
+      --fg: #f4f4f5;
+      --muted-fg: #a1a1aa;
+      --brand: #3291ff;
+      --brand-soft: rgba(50, 145, 255, 0.16);
+      --danger: #ef4444;
+      --danger-soft: rgba(239, 68, 68, 0.16);
+      --success: #34d399;
+      --radius: 14px;
+    }
+
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      font-size: 14px;
+      min-height: 100%;
+    }
+
+    .app {
+      max-width: 540px;
+      margin: 0 auto;
+      padding: calc(14px + env(safe-area-inset-top)) 14px calc(32px + env(safe-area-inset-bottom));
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand img {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      border: 1px solid var(--border-strong);
+    }
+
+    .brand-title { font-weight: 700; font-size: 16px; letter-spacing: -0.02em; }
+    .brand-sub { font-size: 11.5px; color: var(--muted-fg); }
+
+    .btn-ghost {
+      background: var(--muted);
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn-ghost:active { transform: scale(0.97); }
+    .btn-ghost:disabled { opacity: 0.5; }
+
+    .master-off-btn {
+      width: 100%;
+      padding: 16px 18px;
+      border-radius: var(--radius);
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      background: linear-gradient(135deg, rgba(239, 68, 68, 0.24), rgba(185, 28, 28, 0.16));
+      color: #fee2e2;
+      font-size: 15.5px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      cursor: pointer;
+      box-shadow: 0 10px 28px -12px rgba(239, 68, 68, 0.45);
+      transition: transform 110ms ease, background 150ms ease;
+    }
+
+    .master-off-btn:active { transform: scale(0.98); background: rgba(239, 68, 68, 0.34); }
+
+    .section-title {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted-fg);
+      margin: 2px 2px -6px;
+    }
+
+    .scenes-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .scene-card {
+      text-align: left;
+      padding: 14px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--fg);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      cursor: pointer;
+      transition: transform 110ms ease, border-color 150ms ease, background 150ms ease;
+    }
+
+    .scene-card:active { transform: scale(0.97); background: var(--card-hover); }
+    .scene-card.active {
+      border-color: var(--brand);
+      background: linear-gradient(180deg, rgba(50, 145, 255, 0.12), var(--card));
+      box-shadow: 0 0 0 1px rgba(50, 145, 255, 0.45);
+    }
+
+    .scene-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .scene-badge {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      display: grid;
+      place-items: center;
+      background: var(--muted);
+      border: 1px solid var(--border);
+    }
+
+    .scene-name { font-weight: 600; font-size: 13.5px; line-height: 1.25; }
+
+    .lamp-card {
+      padding: 16px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--card);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .lamp-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .lamp-name { font-weight: 700; font-size: 15px; }
+    .lamp-meta { font-size: 11.5px; color: var(--muted-fg); font-family: ui-monospace, monospace; margin-top: 2px; }
+    .lamp-err { font-size: 11.5px; color: #fca5a5; margin-top: 3px; }
+
+    .switch {
+      position: relative;
+      width: 52px;
+      height: 30px;
+      border-radius: 99px;
+      border: 1px solid var(--border-strong);
+      background: #27272a;
+      cursor: pointer;
+      transition: background 180ms ease;
+      flex-shrink: 0;
+    }
+
+    .switch.on { background: var(--brand); border-color: transparent; }
+
+    .switch-thumb {
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: #ffffff;
+      box-shadow: 0 2px 5px rgba(0, 0, 0, 0.4);
+      transition: transform 180ms ease;
+    }
+
+    .switch.on .switch-thumb { transform: translateX(22px); }
+
+    .mode-row {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .mode-btn {
+      padding: 10px 8px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--muted);
+      color: var(--fg);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: center;
+    }
+
+    .mode-btn:active { transform: scale(0.97); }
+    .mode-btn.warm.active { border-color: #f59e0b; background: rgba(245, 158, 11, 0.18); color: #fde68a; }
+    .mode-btn.cool.active { border-color: #93c5fd; background: rgba(147, 197, 253, 0.16); color: #eff6ff; }
+    .mode-btn.slide.active { border-color: #a855f7; background: rgba(168, 85, 247, 0.2); color: #f3e8ff; }
+
+    .color-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .color-picker-wrap {
+      width: 44px;
+      height: 36px;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid var(--border-strong);
+      flex-shrink: 0;
+    }
+
+    .color-picker-wrap input[type="color"] {
+      width: 60px;
+      height: 52px;
+      margin: -8px;
+      border: 0;
+      background: none;
+      cursor: pointer;
+    }
+
+    .swatches {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      flex: 1;
+    }
+
+    .swatch {
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      border: 2px solid rgba(255, 255, 255, 0.16);
+      cursor: pointer;
+      padding: 0;
+    }
+
+    .swatch:active { transform: scale(0.9); }
+
+    .slider-block { display: flex; flex-direction: column; gap: 6px; }
+    .slider-head { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--muted-fg); }
+    .slider-head strong { color: var(--fg); font-family: ui-monospace, monospace; }
+
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 8px;
+      border-radius: 99px;
+      background: #27272a;
+      outline: none;
+    }
+
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: var(--brand);
+      border: 2px solid #ffffff;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+    }
+
+    .empty-box {
+      padding: 18px;
+      border-radius: var(--radius);
+      border: 1px dashed var(--border-strong);
+      color: var(--muted-fg);
+      text-align: center;
+      font-size: 13px;
+    }
+
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: calc(18px + env(safe-area-inset-bottom));
+      transform: translateX(-50%) translateY(20px);
+      background: #18181b;
+      color: var(--fg);
+      border: 1px solid var(--border-strong);
+      border-radius: 11px;
+      padding: 10px 16px;
+      font-size: 13px;
+      font-weight: 500;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 160ms ease, transform 160ms ease;
+      z-index: 50;
+      max-width: 90vw;
+      text-align: center;
+    }
+
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+    .toast.ok { border-color: rgba(52, 211, 153, 0.55); }
+    .toast.err { border-color: rgba(239, 68, 68, 0.65); color: #fecaca; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <img src="/assets/icon-192.png" alt="Setup Hub" />
+        <div>
+          <div class="brand-title">Setup Hub Luzes</div>
+          <div class="brand-sub" id="status-sub">Tuya LAN · Controle Local</div>
+        </div>
+      </div>
+      <button class="btn-ghost" id="btn-scan" type="button">Atualizar IPs</button>
+    </header>
+
+    <button class="master-off-btn" id="btn-all-off" type="button">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+      <span>Apagar Todas as Lâmpadas</span>
+    </button>
+
+    <div class="section-title">Cenas Rápidas</div>
+    <section class="scenes-grid" id="scenes-grid"></section>
+
+    <div class="section-title">Lâmpadas Smart</div>
+    <section id="lamps-list" style="display:flex;flex-direction:column;gap:12px"></section>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const SWATCHES = ["#ff3b30", "#ff8c2b", "#ffd43b", "#34d399", "#00d4ff", "#3291ff", "#8b5cf6", "#ff2d95"];
+    const appState = { lamps: [], scenes: [], active_scene_id: null };
+    const brightTimers = new Map();
+    let toastTimer = null;
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+    }
+
+    function showToast(msg, kind = "ok") {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.className = `toast show ${kind}`;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.className = "toast"; }, 2400);
+    }
+
+    function iconSvg(name) {
+      const icons = {
+        briefcase: '<path d="M16 20V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/><rect width="20" height="14" x="2" y="6" rx="2"/>',
+        moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+        sparkles: '<path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z"/>',
+        gamepad: '<line x1="6" x2="10" y1="11" y2="11"/><line x1="8" x2="8" y1="9" y2="13"/><path d="M17.32 5H6.68a4 4 0 0 0-3.98 3.6C2.6 9.4 2 14.5 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.4-1.4A2 2 0 0 1 9.8 16h4.4a2 2 0 0 1 1.4.6L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.5-.6-6.6-.7-7.4A4 4 0 0 0 17.32 5z"/>',
+      };
+      return `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${icons[name] || icons.sparkles}</svg>`;
+    }
+
+    async function apiPost(path, body = {}) {
+      const res = await fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    async function loadState() {
+      const res = await fetch("/api/state");
+      const data = await res.json();
+      Object.assign(appState, data);
+      render();
+    }
+
+    function render() {
+      const sub = document.getElementById("status-sub");
+      sub.textContent = `${appState.lamps.length} lâmpada(s) · Tuya LAN`;
+
+      const scenesEl = document.getElementById("scenes-grid");
+      const visibleScenes = (appState.scenes || []).filter((s) => !s.is_master_off);
+      scenesEl.innerHTML = visibleScenes.length
+        ? visibleScenes.map((s) => `
+            <button type="button" class="scene-card ${appState.active_scene_id === s.id ? "active" : ""}" data-scene-id="${esc(s.id)}">
+              <div class="scene-top">
+                <span class="scene-badge" style="color:${esc(s.accent || "#3291ff")}">${iconSvg(s.icon)}</span>
+              </div>
+              <div class="scene-name">${esc(s.name)}</div>
+            </button>
+          `).join("")
+        : '<div class="empty-box" style="grid-column:1/-1">Nenhuma cena em scenes_config.json.</div>';
+
+      const lampsEl = document.getElementById("lamps-list");
+      lampsEl.innerHTML = appState.lamps.length
+        ? appState.lamps.map((lamp) => {
+            const st = lamp.state || {};
+            const isOn = st.power !== false;
+            const mode = st.mode || "white";
+            const temp = Number(st.colour_temp ?? 500);
+            const bright = Number(st.brightness ?? 800);
+            const brightPct = Math.max(1, Math.round((bright / 1000) * 100));
+            const colorHex = st.color_hex || "#3291ff";
+            const isWarm = isOn && mode === "white" && temp < 450;
+            const isCool = isOn && mode === "white" && temp >= 450;
+            const isSlide = isOn && mode === "scene";
+
+            return `
+              <article class="lamp-card" data-lamp-id="${esc(lamp.device_id)}">
+                <div class="lamp-head">
+                  <div>
+                    <div class="lamp-name">${esc(lamp.name)}</div>
+                    <div class="lamp-meta">${esc(lamp.ip_address || "IP não definido")} · v${esc(lamp.version)}</div>
+                    ${lamp.last_error ? `<div class="lamp-err">${esc(lamp.last_error)}</div>` : ""}
+                  </div>
+                  <button type="button" class="switch ${isOn ? "on" : ""}" data-toggle-lamp="${esc(lamp.device_id)}" aria-label="Ligar ou desligar ${esc(lamp.name)}">
+                    <span class="switch-thumb"></span>
+                  </button>
+                </div>
+
+                <div class="mode-row">
+                  <button type="button" class="mode-btn warm ${isWarm ? "active" : ""}" data-lamp-warm="${esc(lamp.device_id)}">Amarelo Quente</button>
+                  <button type="button" class="mode-btn cool ${isCool ? "active" : ""}" data-lamp-cool="${esc(lamp.device_id)}">Branco Frio</button>
+                  <button type="button" class="mode-btn slide ${isSlide ? "active" : ""}" data-lamp-slide="${esc(lamp.device_id)}">Slide RGB</button>
+                </div>
+
+                <div class="color-row">
+                  <div class="color-picker-wrap">
+                    <input type="color" value="${esc(colorHex)}" data-lamp-color="${esc(lamp.device_id)}" aria-label="Cor RGB de ${esc(lamp.name)}" />
+                  </div>
+                  <div class="swatches">
+                    ${SWATCHES.map((c) => `<button type="button" class="swatch" style="background:${c}" data-lamp-swatch="${esc(lamp.device_id)}" data-color="${c}"></button>`).join("")}
+                  </div>
+                </div>
+
+                <div class="slider-block">
+                  <div class="slider-head">
+                    <span>Brilho</span>
+                    <strong data-bright-label="${esc(lamp.device_id)}">${brightPct}%</strong>
+                  </div>
+                  <input type="range" min="10" max="1000" step="10" value="${bright}" data-lamp-bright="${esc(lamp.device_id)}" />
+                </div>
+              </article>
+            `;
+          }).join("")
+        : '<div class="empty-box">Nenhuma lâmpada carregada em devices.json.</div>';
+
+      bindEvents();
+    }
+
+    async function sendLamp(devId, payload, okLabel) {
+      try {
+        const res = await apiPost(`/api/lamps/${encodeURIComponent(devId)}/command`, payload);
+        if (res.full_state) Object.assign(appState, res.full_state);
+        render();
+        if (!res.applied && res.error) showToast(`${res.name}: ${res.error}`, "err");
+        else if (okLabel) showToast(okLabel, "ok");
+      } catch (err) {
+        showToast(err.message, "err");
+      }
+    }
+
+    function bindEvents() {
+      document.querySelectorAll("[data-scene-id]").forEach((btn) => {
+        btn.onclick = async () => {
+          const id = btn.dataset.sceneId;
+          try {
+            const res = await apiPost(`/api/scenes/${encodeURIComponent(id)}/apply`);
+            if (res.state) Object.assign(appState, res.state);
+            render();
+            const failed = (res.results || []).filter((r) => !r.applied);
+            if (failed.length) showToast(`Cena "${res.scene_name}" com falha em ${failed[0].name}`, "err");
+            else showToast(`Cena aplicada: ${res.scene_name}`, "ok");
+          } catch (err) {
+            showToast(err.message, "err");
+          }
+        };
+      });
+
+      document.querySelectorAll("[data-toggle-lamp]").forEach((btn) => {
+        btn.onclick = () => {
+          const devId = btn.dataset.toggleLamp;
+          const nextOn = !btn.classList.contains("on");
+          sendLamp(devId, { power: nextOn }, nextOn ? "Lâmpada ligada" : "Lâmpada desligada");
+        };
+      });
+
+      document.querySelectorAll("[data-lamp-warm]").forEach((btn) => {
+        btn.onclick = () => {
+          const devId = btn.dataset.lampWarm;
+          const lamp = appState.lamps.find((l) => l.device_id === devId);
+          sendLamp(devId, { power: true, mode: "white", colour_temp: 100, brightness: lamp?.state?.brightness || 600 }, "Amarelo Quente");
+        };
+      });
+
+      document.querySelectorAll("[data-lamp-cool]").forEach((btn) => {
+        btn.onclick = () => {
+          const devId = btn.dataset.lampCool;
+          const lamp = appState.lamps.find((l) => l.device_id === devId);
+          sendLamp(devId, { power: true, mode: "white", colour_temp: 950, brightness: lamp?.state?.brightness || 850 }, "Branco Frio");
+        };
+      });
+
+      document.querySelectorAll("[data-lamp-slide]").forEach((btn) => {
+        btn.onclick = () => {
+          const devId = btn.dataset.lampSlide;
+          const lamp = appState.lamps.find((l) => l.device_id === devId);
+          sendLamp(devId, { power: true, mode: "scene", scene: "slide", speed: 75, brightness: lamp?.state?.brightness || 900 }, "Modo Slide RGB");
+        };
+      });
+
+      document.querySelectorAll("[data-lamp-swatch]").forEach((btn) => {
+        btn.onclick = () => {
+          const devId = btn.dataset.lampSwatch;
+          const color = btn.dataset.color;
+          const lamp = appState.lamps.find((l) => l.device_id === devId);
+          sendLamp(devId, { power: true, mode: "colour", color, brightness: lamp?.state?.brightness || 800 }, `Cor ${color}`);
+        };
+      });
+
+      document.querySelectorAll("[data-lamp-color]").forEach((inp) => {
+        inp.onchange = () => {
+          const devId = inp.dataset.lampColor;
+          const lamp = appState.lamps.find((l) => l.device_id === devId);
+          sendLamp(devId, { power: true, mode: "colour", color: inp.value, brightness: lamp?.state?.brightness || 800 }, `Cor ${inp.value}`);
+        };
+      });
+
+      document.querySelectorAll("[data-lamp-bright]").forEach((inp) => {
+        inp.oninput = () => {
+          const devId = inp.dataset.lampBright;
+          const val = Number(inp.value);
+          const lbl = document.querySelector(`[data-bright-label="${devId}"]`);
+          if (lbl) lbl.textContent = `${Math.max(1, Math.round((val / 1000) * 100))}%`;
+          clearTimeout(brightTimers.get(devId));
+          brightTimers.set(devId, setTimeout(() => {
+            apiPost(`/api/lamps/${encodeURIComponent(devId)}/command`, { brightness: val }).catch(() => {});
+          }, 160));
+        };
+        inp.onchange = () => {
+          const devId = inp.dataset.lampBright;
+          clearTimeout(brightTimers.get(devId));
+          sendLamp(devId, { brightness: Number(inp.value) });
+        };
+      });
+    }
+
+    document.getElementById("btn-all-off").onclick = async () => {
+      try {
+        const res = await apiPost("/api/all/off");
+        if (res.state) Object.assign(appState, res.state);
+        render();
+        showToast("Todas as lâmpadas apagadas!", "ok");
+      } catch (err) {
+        showToast(err.message, "err");
+      }
+    };
+
+    document.getElementById("btn-scan").onclick = async () => {
+      const btn = document.getElementById("btn-scan");
+      btn.disabled = true;
+      btn.textContent = "Buscando…";
+      try {
+        const res = await apiPost("/api/lamps/scan");
+        if (res.state) Object.assign(appState, res.state);
+        render();
+        const n = (res.updated || []).length;
+        showToast(n ? `${n} IP(s) atualizado(s) na LAN!` : `Scan concluído (${res.found_on_lan} dispositivos na rede).`, "ok");
+      } catch (err) {
+        showToast(err.message, "err");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Atualizar IPs";
+      }
+    };
+
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+
+    loadState().catch((err) => showToast(`Erro ao carregar estado: ${err.message}`, "err"));
+  </script>
+</body>
+</html>
