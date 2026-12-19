@@ -65,7 +65,14 @@ def run_phase3_tests() -> None:
         # 1) Verifica que tdagger_bora está ativo por padrão junto aos demais providers (não bloqueante)
         default_hub = SetupHubManager(config_manager=cfg_mgr, auto_discover_lamp_ip=False)
         assert "tdagger_bora" in default_hub.providers
-        assert set(default_hub.providers.keys()) == {"smart_lamp", "rgb_universal", "dualsense", "tdagger_bora"}
+        assert "mvave_chocolate" in default_hub.providers
+        assert set(default_hub.providers.keys()) == {
+            "smart_lamp",
+            "rgb_universal",
+            "dualsense",
+            "tdagger_bora",
+            "mvave_chocolate",
+        }
         default_hub.shutdown()
 
         # 2) Testa API REST + Motor de Cenas + Debounce + WebSocket com mocks isolados

@@ -11,6 +11,7 @@ from core.debouncer import StateDebouncer
 from core.game_monitor import DualSenseGameMonitor
 from providers.base import BaseProvider
 from providers.dualsense_provider import DualSenseProvider
+from providers.mvave_chocolate import MVaveChocolateProvider
 from providers.rgb_universal import RGBUniversalConfig, RGBUniversalProvider
 from providers.smart_lamp import SmartLampProvider
 from providers.tdagger_bora import TDaggerBoraProvider
@@ -53,6 +54,9 @@ class SetupHubManager:
         ds_provider = self.providers.get("dualsense")
         if isinstance(ds_provider, DualSenseProvider):
             ds_provider.set_hotplug_callback(self._on_dualsense_hotplug)
+        midi_provider = self.providers.get("mvave_chocolate")
+        if isinstance(midi_provider, MVaveChocolateProvider):
+            midi_provider.set_update_callback(lambda st: self._emit_event("provider_updated", st))
 
     def _on_dualsense_hotplug(self, connected_ids: list[str], _disconnected_ids: list[str]) -> None:
         if connected_ids:
@@ -111,6 +115,7 @@ class SetupHubManager:
                 reset_on_disconnect=bool(ds_cfg_raw.get("reset_on_exit", True)),
                 nicknames=dict(ds_cfg_raw.get("nicknames") or {}),
             ),
+            "mvave_chocolate": MVaveChocolateProvider(),
         }
 
         # T-Dagger Bora RGB (SinoWealth 258A:0049 / MI_01 / Reports 0x05 + 0x06) ativo por padrão (não bloqueante)
@@ -379,6 +384,12 @@ class SetupHubManager:
         if deleted:
             self._emit_event("game_profiles_updated", state)
         return deleted, state
+
+    def get_midi_provider(self) -> MVaveChocolateProvider:
+        provider = self.providers.get("mvave_chocolate")
+        if provider is None or not isinstance(provider, MVaveChocolateProvider):
+            raise KeyError("Provider M-Vave Chocolate não registrado.")
+        return provider
 
     def set_dualsense_auto_mode(self, enabled: bool) -> dict[str, Any]:
         self.config_manager.set_dualsense_auto_mode(enabled)

@@ -56,6 +56,15 @@ if (-not $SkipCompile) {
         "--hidden-import", "openrgb",
         "--hidden-import", "hid",
         "--hidden-import", "psutil",
+        "--hidden-import", "bleak",
+        "--hidden-import", "bleak.backends.winrt",
+        "--hidden-import", "bleak.backends.winrt.scanner",
+        "--hidden-import", "bleak.backends.winrt.client",
+        "--hidden-import", "mido",
+        "--hidden-import", "mido.backends.rtmidi",
+        "--hidden-import", "rtmidi",
+        "--hidden-import", "rtmidi._rtmidi",
+        "--collect-submodules", "winrt",
         "main.py"
     )
 
@@ -72,7 +81,7 @@ if (-not (Test-Path $ExePath)) {
 }
 
 # Copia arquivos de dados locais ao lado de dist\SetupHub.exe (sem sobrescrever configs existentes em dist\)
-foreach ($DataFile in @("devices.json", "scenes_config.json", "game_profiles.json", "dualsense_state.json", ".env")) {
+foreach ($DataFile in @("devices.json", "scenes_config.json", "game_profiles.json", "dualsense_state.json", "midi_config.json", "window_state.json", ".env")) {
     $Src = Join-Path $ProjectRoot $DataFile
     $Dst = Join-Path $DistDir $DataFile
     if ((Test-Path $Src) -and (-not (Test-Path $Dst))) {

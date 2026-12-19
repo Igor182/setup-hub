@@ -194,4 +194,53 @@ export class HubClient {
   async updateConfig(updates) {
     return this._json("PUT", "/api/config", { updates });
   }
+
+  // M-Vave Chocolate (MIDI)
+  async getMidiStatus() {
+    return this._json("GET", "/api/midi/status");
+  }
+
+  async connectMidiBle() {
+    return this._json("POST", "/api/midi/ble/connect");
+  }
+
+  async disconnectMidiBle() {
+    return this._json("POST", "/api/midi/ble/disconnect");
+  }
+
+  async setMidiUsbMonitor(enabled) {
+    return this._json("POST", "/api/midi/usb/monitor", { enabled });
+  }
+
+  async startLoopMidi() {
+    return this._json("POST", "/api/midi/loopmidi/start");
+  }
+
+  async launchCubeSuite() {
+    return this._json("POST", "/api/midi/cubesuite/launch");
+  }
+
+  async updateMidiConfig(updates) {
+    return this._json("PUT", "/api/midi/config", updates);
+  }
+
+  async armMidiCapture(mappingId) {
+    return this._json("POST", `/api/midi/capture/${encodeURIComponent(mappingId)}`);
+  }
+
+  async cancelMidiCapture() {
+    return this._json("POST", "/api/midi/capture/cancel");
+  }
+
+  async saveMidiMapping(mapping) {
+    return this._json("POST", "/api/midi/mappings", mapping);
+  }
+
+  async deleteMidiMapping(mappingId) {
+    return this._json("DELETE", `/api/midi/mappings/${encodeURIComponent(mappingId)}`);
+  }
+
+  async clearMidiLog() {
+    return this._json("POST", "/api/midi/log/clear");
+  }
 }

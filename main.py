@@ -33,6 +33,17 @@ from api.server import create_app
 from core.hub import SetupHubManager
 from core.paths import get_app_dir, get_resource_dir
 from windows.tray import SystemTrayController
+from windows.window_state import (
+    DEFAULT_WINDOW_HEIGHT,
+    DEFAULT_WINDOW_WIDTH,
+    MIN_WINDOW_HEIGHT,
+    MIN_WINDOW_WIDTH,
+    WindowGeometry,
+    get_win32_window_geometry,
+    load_window_state,
+    maximize_win32_window,
+    save_window_state,
+)
 
 
 def _resolve_icon_path() -> Path | None:
@@ -94,6 +105,14 @@ def _run_web_only(host: str, port: int) -> None:
 def _run_desktop(host: str, port: int, *, start_hidden: bool) -> None:
     import webview
 
+    window_title = "Setup Hub"
+    state_file = get_app_dir() / "window_state.json"
+    initial_geom = load_window_state(
+        state_file,
+        default_width=DEFAULT_WINDOW_WIDTH,
+        default_height=DEFAULT_WINDOW_HEIGHT,
+    )
+
     hub = SetupHubManager()
     app = create_app(hub=hub, auto_connect=True)
     icon_path = _resolve_icon_path()
@@ -108,18 +127,70 @@ def _run_desktop(host: str, port: int, *, start_hidden: bool) -> None:
 
     force_quit = {"value": False}
     window_holder: dict[str, webview.Window | None] = {"window": None}
+    geom_lock = threading.Lock()
+    current_geom = {"value": initial_geom}
+    save_timer: dict[str, threading.Timer | None] = {"timer": None}
+
+    def _capture_current_geometry(*, force_maximized: bool | None = None) -> WindowGeometry:
+        win32_geom = get_win32_window_geometry(window_title)
+        if win32_geom is not None:
+            geom = win32_geom
+        else:
+            win = window_holder["window"]
+            prev = current_geom["value"]
+            if win is not None:
+                try:
+                    x = int(getattr(win, "x", prev.x))
+                    y = int(getattr(win, "y", prev.y))
+                    w = max(MIN_WINDOW_WIDTH, int(getattr(win, "width", prev.width)))
+                    h = max(MIN_WINDOW_HEIGHT, int(getattr(win, "height", prev.height)))
+                    geom = WindowGeometry(x=x, y=y, width=w, height=h, maximized=prev.maximized)
+                except Exception:
+                    geom = prev
+            else:
+                geom = prev
+
+        if force_maximized is not None:
+            geom.maximized = bool(force_maximized)
+        return geom
+
+    def _persist_now(*, force_maximized: bool | None = None) -> None:
+        with geom_lock:
+            old = save_timer["timer"]
+            if old is not None:
+                old.cancel()
+                save_timer["timer"] = None
+            geom = _capture_current_geometry(force_maximized=force_maximized)
+            current_geom["value"] = geom
+            save_window_state(geom, state_file)
+
+    def _schedule_persist() -> None:
+        with geom_lock:
+            old = save_timer["timer"]
+            if old is not None:
+                old.cancel()
+            t = threading.Timer(0.25, _persist_now)
+            t.daemon = True
+            save_timer["timer"] = t
+            t.start()
 
     def _show_window() -> None:
         win = window_holder["window"]
         if win is not None:
             try:
+                was_max = current_geom["value"].maximized
                 win.show()
-                win.restore()
-                _apply_win32_window_icon("Setup Hub", icon_path)
+                if was_max:
+                    if not maximize_win32_window(window_title):
+                        win.maximize()
+                else:
+                    win.restore()
+                _apply_win32_window_icon(window_title, icon_path)
             except Exception:
                 pass
 
     def _quit_app() -> None:
+        _persist_now()
         force_quit["value"] = True
         win = window_holder["window"]
         if win is not None:
@@ -133,20 +204,42 @@ def _run_desktop(host: str, port: int, *, start_hidden: bool) -> None:
     tray.start()
 
     window = webview.create_window(
-        title="Setup Hub",
+        title=window_title,
         url=base_url,
-        width=1160,
-        height=760,
-        min_size=(920, 620),
+        x=initial_geom.x,
+        y=initial_geom.y,
+        width=initial_geom.width,
+        height=initial_geom.height,
+        min_size=(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT),
+        maximized=initial_geom.maximized and not start_hidden,
         background_color="#0a0a0a",
         hidden=start_hidden,
     )
     window_holder["window"] = window
 
     def _on_shown() -> None:
-        _apply_win32_window_icon("Setup Hub", icon_path)
+        _apply_win32_window_icon(window_title, icon_path)
+        if current_geom["value"].maximized and not start_hidden:
+            try:
+                if not maximize_win32_window(window_title):
+                    window.maximize()
+            except Exception:
+                pass
+
+    def _on_moved(*_args) -> None:
+        _schedule_persist()
+
+    def _on_resized(*_args) -> None:
+        _schedule_persist()
+
+    def _on_maximized(*_args) -> None:
+        _persist_now(force_maximized=True)
+
+    def _on_restored(*_args) -> None:
+        _persist_now(force_maximized=False)
 
     def _on_closing() -> bool:
+        _persist_now()
         if force_quit["value"]:
             return True
         cfg = hub.config_manager.load_devices_config()
@@ -159,6 +252,14 @@ def _run_desktop(host: str, port: int, *, start_hidden: bool) -> None:
 
     window.events.shown += _on_shown
     window.events.closing += _on_closing
+    if hasattr(window.events, "moved"):
+        window.events.moved += _on_moved
+    if hasattr(window.events, "resized"):
+        window.events.resized += _on_resized
+    if hasattr(window.events, "maximized"):
+        window.events.maximized += _on_maximized
+    if hasattr(window.events, "restored"):
+        window.events.restored += _on_restored
 
     try:
         webview.start(
@@ -167,6 +268,10 @@ def _run_desktop(host: str, port: int, *, start_hidden: bool) -> None:
             icon=str(icon_path) if icon_path is not None else None,
         )
     finally:
+        with geom_lock:
+            old = save_timer["timer"]
+            if old is not None:
+                old.cancel()
         tray.stop()
         server.should_exit = True
         hub.shutdown()

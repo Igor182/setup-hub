@@ -13,6 +13,8 @@ tuya-raw.json
 scenes_config.json
 game_profiles.json
 dualsense_state.json
+window_state.json
+midi_config.json
 mobile/devices.json
 mobile/scenes_config.json
 captura_completa.json

@@ -136,6 +136,11 @@ def run_phase4_tests() -> None:
                 "data-ed-lamp-card",
                 "data-ed-lamp-enabled",
                 "getRegisteredLampsForModal",
+                "renderMidiView",
+                "btn-midi-ble-toggle",
+                "btn-midi-cubesuite",
+                "data-midi-capture",
+                "midi-live-box",
             ):
                 assert needle in r_js.text, f"Trecho ausente em app.js: {needle}"
 

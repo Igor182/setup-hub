@@ -102,6 +102,29 @@ class DualSenseRenameRequest(BaseModel):
     name: str
 
 
+class MidiConfigUpdateRequest(BaseModel):
+    virtual_port: str | None = None
+    auto_reconnect: bool | None = None
+    auto_start_loopmidi: bool | None = None
+    device_name_filter: str | None = None
+    preferred_ble_address: str | None = None
+    loopmidi_path: str | None = None
+    cubesuite_path: str | None = None
+
+
+class MidiUsbMonitorRequest(BaseModel):
+    enabled: bool = True
+
+
+class MidiMappingUpsertRequest(BaseModel):
+    id: str | None = None
+    button: str
+    label: str = ""
+    amplitube_role: str = ""
+    midi: dict[str, Any] | None = None
+    clear_midi: bool = False
+
+
 class WebSocketBroadcaster:
     """Gerencia clientes WebSocket ativos e faz broadcast thread-safe a partir de threads de hardware."""
 
@@ -358,6 +381,125 @@ def create_app(
     @app.post("/api/dualsense/auto-mode")
     def set_dualsense_auto_mode(body: AutoModeRequest) -> dict[str, Any]:
         return manager.set_dualsense_auto_mode(body.enabled)
+
+    # ---------------- M-Vave Chocolate (BLE-MIDI / USB / loopMIDI / CubeSuite) ----------------
+
+    @app.get("/api/midi/status")
+    def get_midi_status() -> dict[str, Any]:
+        try:
+            return manager.get_provider_status("mvave_chocolate", refresh_hardware=False)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/midi/ble/connect")
+    def start_midi_ble_bridge() -> dict[str, Any]:
+        try:
+            midi = manager.get_midi_provider()
+            res = midi.start_ble_bridge()
+            return {**res, "status": midi.get_status().to_dict()}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/midi/ble/disconnect")
+    def stop_midi_ble_bridge() -> dict[str, Any]:
+        try:
+            midi = manager.get_midi_provider()
+            res = midi.stop_ble_bridge()
+            return {**res, "status": midi.get_status().to_dict()}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/midi/usb/monitor")
+    def toggle_midi_usb_monitor(body: MidiUsbMonitorRequest) -> dict[str, Any]:
+        try:
+            midi = manager.get_midi_provider()
+            if body.enabled:
+                res = midi.start_usb_monitor()
+            else:
+                midi.stop_usb_monitor()
+                res = {"active": False, "port": None, "error": None}
+            return {**res, "status": midi.get_status().to_dict()}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/midi/loopmidi/start")
+    def start_loopmidi() -> dict[str, Any]:
+        try:
+            midi = manager.get_midi_provider()
+            res = midi.ensure_loopmidi_running(wait_s=2.5)
+            return {**res, "status": midi.get_status().to_dict()}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/midi/cubesuite/launch")
+    def launch_cubesuite() -> dict[str, Any]:
+        try:
+            midi = manager.get_midi_provider()
+            return midi.launch_cubesuite()
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.put("/api/midi/config")
+    def update_midi_config(body: MidiConfigUpdateRequest) -> dict[str, Any]:
+        try:
+            midi = manager.get_midi_provider()
+            updates = {k: v for k, v in body.model_dump().items() if v is not None}
+            cfg = midi.update_config(updates)
+            return {"config": cfg, "status": midi.get_status().to_dict()}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/midi/capture/cancel")
+    def cancel_midi_capture() -> dict[str, Any]:
+        try:
+            midi = manager.get_midi_provider()
+            return {**midi.cancel_capture(), "status": midi.get_status().to_dict()}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/midi/capture/{mapping_id}")
+    def arm_midi_capture(mapping_id: str) -> dict[str, Any]:
+        try:
+            midi = manager.get_midi_provider()
+            return {**midi.arm_capture(mapping_id), "status": midi.get_status().to_dict()}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/midi/mappings")
+    def upsert_midi_mapping(body: MidiMappingUpsertRequest) -> dict[str, Any]:
+        try:
+            midi = manager.get_midi_provider()
+            saved = midi.upsert_mapping(
+                mapping_id=body.id,
+                button=body.button,
+                label=body.label,
+                amplitube_role=body.amplitube_role,
+                midi=None if body.clear_midi else body.midi,
+                preserve_midi_if_none=not body.clear_midi,
+            )
+            return {"mapping": saved, "status": midi.get_status().to_dict()}
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/api/midi/mappings/{mapping_id}")
+    def delete_midi_mapping(mapping_id: str) -> dict[str, Any]:
+        try:
+            midi = manager.get_midi_provider()
+            deleted = midi.delete_mapping(mapping_id)
+            if not deleted:
+                raise HTTPException(status_code=404, detail=f"Mapeamento não encontrado: {mapping_id}")
+            return {"deleted": True, "mapping_id": mapping_id, "status": midi.get_status().to_dict()}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/midi/log/clear")
+    def clear_midi_log() -> dict[str, Any]:
+        try:
+            midi = manager.get_midi_provider()
+            midi.clear_log()
+            return {"cleared": True, "status": midi.get_status().to_dict()}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/api/system/running-processes")
     def get_running_processes() -> dict[str, Any]:

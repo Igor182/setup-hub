@@ -6,7 +6,7 @@ import { HubClient } from "./api.js";
 
 const client = new HubClient();
 
-const TABS = ["scenes", "smart_lamp", "tdagger_bora", "dualsense", "rgb_universal", "settings"];
+const TABS = ["scenes", "smart_lamp", "tdagger_bora", "dualsense", "rgb_universal", "mvave_chocolate", "settings"];
 
 const SWATCHES = [
   "#ff0000", "#ff8c2b", "#ffd43b", "#34d399", "#00d4ff", "#3291ff", "#8b5cf6", "#ff2d95", "#ffffff",
@@ -203,7 +203,7 @@ function updateChrome() {
   const providers = state.snapshot.providers || {};
   let online = 0;
   let total = 0;
-  for (const pid of ["smart_lamp", "tdagger_bora", "dualsense", "rgb_universal"]) {
+  for (const pid of ["smart_lamp", "tdagger_bora", "dualsense", "rgb_universal", "mvave_chocolate"]) {
     const p = providers[pid];
     const dot = $(`#dot-${pid}`);
     if (p) {
@@ -212,7 +212,7 @@ function updateChrome() {
       if (dot) dot.className = `dot ${p.connected ? "online" : ""}`;
     }
   }
-  $("#summary-online-count").textContent = `${online}/${total || 4} online`;
+  $("#summary-online-count").textContent = `${online}/${total || 5} online`;
   const activeScene = (state.snapshot.scenes || []).find((s) => s.id === state.snapshot.active_scene_id);
   $("#summary-active-scene").textContent = activeScene ? `Cena ativa: ${activeScene.name}` : "Controle manual";
 }
@@ -234,6 +234,15 @@ function renderScenesView() {
         : "Desconectado",
     },
     { id: "rgb_universal", label: "OpenRGB SDK", sub: providers.rgb_universal?.connected ? `${providers.rgb_universal.state?.device_count ?? 0} dispositivo(s)` : "Servidor fechado" },
+    {
+      id: "mvave_chocolate",
+      label: "M-Vave Chocolate",
+      sub: providers.mvave_chocolate?.connected
+        ? String(providers.mvave_chocolate.connection_type || "MIDI").toUpperCase()
+        : providers.mvave_chocolate?.state?.ble_status === "scanning"
+          ? "Procurando BLE…"
+          : "Desconectado",
+    },
   ];
 
   return `
@@ -1343,6 +1352,277 @@ function renderRgbUniversalView() {
   `;
 }
 
+function renderMidiView() {
+  const p = state.snapshot.providers.mvave_chocolate || { connected: false, connection_type: "disconnected", state: {} };
+  const s = p.state || {};
+  const cfg = s.config || {};
+  const mappings = cfg.mappings || [];
+  const bleStatus = s.ble_status || "disconnected";
+  const bleActive = ["scanning", "connecting", "connected"].includes(bleStatus);
+
+  const bleBadgeMap = {
+    connected: { cls: "online", label: "Conectado" },
+    scanning: { cls: "scanning", label: "Procurando…" },
+    connecting: { cls: "scanning", label: "Conectando…" },
+    error: { cls: "error", label: "Erro" },
+    disconnected: { cls: "", label: "Desconectado" },
+  };
+  const bleBadge = bleBadgeMap[bleStatus] || bleBadgeMap.disconnected;
+
+  const lastEv = s.last_event;
+  const eventLog = s.event_log || [];
+  const capturingId = s.capturing_slot_id || null;
+  const usbPorts = s.usb_ports || [];
+  const outputPorts = s.output_ports || [];
+  const virtualPortCfg = cfg.virtual_port || "loopMIDI Port";
+  const autoReconnect = cfg.auto_reconnect !== false;
+  const autoStartLoop = cfg.auto_start_loopmidi !== false;
+
+  const formatTime = (ts) => {
+    if (!ts) return "";
+    try {
+      return new Date(ts * 1000).toLocaleTimeString("pt-BR", { hour12: false });
+    } catch {
+      return "";
+    }
+  };
+
+  return `
+    <div class="page-wrap">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">M-Vave Chocolate (MIDI)</h1>
+          <p class="page-desc">Ponte BLE-MIDI nativa (substituindo o MIDIberry) → <span class="mono">loopMIDI</span> para o AmpliTube, detecção USB e backup do mapeamento.</p>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn btn-sm" id="btn-midi-cubesuite" title="${s.cubesuite_exe ? `Abrir ${esc(s.cubesuite_exe)}` : "Abrir CubeSuite (configure o caminho abaixo caso não seja auto-detectado)"}">Abrir CubeSuite</button>
+          <button type="button" class="btn btn-sm" id="btn-midi-refresh">Atualizar Portas</button>
+        </div>
+      </div>
+
+      ${s.ble_error ? `<div class="hint-box warn" style="margin-bottom:14px">${esc(s.ble_error)}</div>` : ""}
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Modo Sem Fio (BLE-MIDI → loopMIDI)</div>
+              <div class="card-subtitle">${s.ble_device_name ? `${esc(s.ble_device_name)} (${esc(s.ble_device_address || "")})` : "Serviço BLE-MIDI padrão (03B80E5A...)"}</div>
+            </div>
+            <span class="status-pill ${bleBadge.cls}">
+              <span class="dot ${bleStatus === "connected" ? "online" : bleActive ? "brand" : ""}"></span>
+              ${bleBadge.label}
+            </span>
+          </div>
+
+          <div class="stack">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn ${bleActive ? "btn-danger" : "btn-brand"}" id="btn-midi-ble-toggle">
+                ${bleActive ? "Desconectar Ponte Bluetooth" : "Conectar Ponte Bluetooth"}
+              </button>
+              ${!s.loopmidi_running ? `<button type="button" class="btn btn-sm" id="btn-midi-start-loopmidi">Iniciar loopMIDI</button>` : ""}
+            </div>
+
+            <div class="hint-box" style="display:flex;flex-direction:column;gap:5px">
+              <div style="display:flex;justify-content:space-between;gap:8px">
+                <span>loopMIDI.exe:</span>
+                <strong style="color:${s.loopmidi_running ? "var(--success)" : "var(--muted-fg)"}">${s.loopmidi_running ? "Rodando" : "Parado"}</strong>
+              </div>
+              <div style="display:flex;justify-content:space-between;gap:8px">
+                <span>Porta Virtual:</span>
+                <span class="mono">${esc(s.virtual_port_active || `${virtualPortCfg} (não encontrada)`)}</span>
+              </div>
+              <div style="display:flex;justify-content:space-between;gap:8px">
+                <span>Mensagens encaminhadas:</span>
+                <span class="mono">${Number(s.forwarded_count || 0)}</span>
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+              <span style="font-size:12.5px">Reconexão automática Bluetooth</span>
+              <button type="button" id="midi-autoreconnect-switch" class="switch ${autoReconnect ? "checked" : ""}" role="switch" aria-checked="${autoReconnect}">
+                <span class="switch-thumb"></span>
+              </button>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+              <span style="font-size:12.5px">Iniciar loopMIDI minimizado ao conectar</span>
+              <button type="button" id="midi-autoloop-switch" class="switch ${autoStartLoop ? "checked" : ""}" role="switch" aria-checked="${autoStartLoop}">
+                <span class="switch-thumb"></span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Modo Com Fio (USB MIDI)</div>
+              <div class="card-subtitle">Detecção automática do pedal conectado diretamente via cabo USB no Windows.</div>
+            </div>
+            <span class="status-pill ${s.usb_connected ? "online" : ""}">
+              <span class="dot ${s.usb_connected ? "online" : ""}"></span>
+              ${s.usb_connected ? "USB Detectado" : "Desconectado"}
+            </span>
+          </div>
+
+          <div class="stack">
+            ${usbPorts.length ? `
+              <div class="hint-box">
+                <div style="font-size:11.5px;color:var(--muted-fg);margin-bottom:4px">Porta(s) MIDI USB detectada(s):</div>
+                ${usbPorts.map((port) => `<div class="mono" style="color:var(--fg);font-weight:600">${esc(port)}</div>`).join("")}
+              </div>
+            ` : `
+              <div class="hint-box">Nenhum pedal MIDI USB plugado no momento. Conecte o cabo USB ou use a Ponte Bluetooth ao lado.</div>
+            `}
+
+            ${s.usb_monitor_error ? `<div class="hint-box warn">${esc(s.usb_monitor_error)}</div>` : ""}
+
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm ${s.usb_monitor_active ? "btn-danger" : ""}" id="btn-midi-usb-monitor" ${!usbPorts.length && !s.usb_monitor_active ? "disabled" : ""}>
+                ${s.usb_monitor_active ? "Liberar Porta USB (p/ AmpliTube)" : "Monitorar USB ao Vivo / Capturar"}
+              </button>
+            </div>
+
+            <div style="font-size:11.5px;color:var(--muted-fg)">
+              No Windows, portas USB MIDI costumam ser exclusivas por aplicativo. Use <strong>Monitorar USB</strong> para capturar seus botões abaixo e depois clique em <strong>Liberar Porta USB</strong> antes de abrir o AmpliTube via cabo.
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:14px">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Monitor MIDI Ao Vivo</div>
+            <div class="card-subtitle">Última mensagem recebida do pedal (BLE ou USB) em tempo real.</div>
+          </div>
+          <button type="button" class="btn btn-sm" id="btn-midi-clear-log">Limpar Log</button>
+        </div>
+
+        <div class="midi-live-box" id="midi-live-box">
+          <div class="midi-stat">
+            <span class="midi-stat-label">Origem</span>
+            <span class="midi-stat-val">${lastEv ? esc(lastEv.source) : "—"}</span>
+          </div>
+          <div class="midi-stat">
+            <span class="midi-stat-label">Canal</span>
+            <span class="midi-stat-val">${lastEv ? `CH ${lastEv.channel}` : "—"}</span>
+          </div>
+          <div class="midi-stat">
+            <span class="midi-stat-label">Tipo</span>
+            <span class="midi-stat-val" style="color:var(--brand)">${lastEv ? esc(lastEv.type) : "—"}</span>
+          </div>
+          <div class="midi-stat">
+            <span class="midi-stat-label">Número</span>
+            <span class="midi-stat-val">${lastEv ? `#${lastEv.number}` : "—"}</span>
+          </div>
+          <div class="midi-stat">
+            <span class="midi-stat-label">Valor</span>
+            <span class="midi-stat-val">${lastEv && lastEv.value !== null && lastEv.value !== undefined ? lastEv.value : "—"}</span>
+          </div>
+        </div>
+
+        ${eventLog.length ? `
+          <div class="midi-log-list" style="margin-top:10px">
+            ${eventLog.slice(0, 10).map((ev) => `
+              <div class="midi-log-item">
+                <span class="mono"><strong>${esc(ev.summary)}</strong></span>
+                <span class="mono" style="color:var(--muted-fg);font-size:11px">${esc(ev.source)} · ${esc(formatTime(ev.timestamp))}</span>
+              </div>
+            `).join("")}
+          </div>
+        ` : `<div style="font-size:12px;color:var(--muted-fg);margin-top:10px">Aguardando sinais MIDI… Conecte a ponte Bluetooth ou ative o monitor USB e pise em um botão do pedal.</div>`}
+      </div>
+
+      <div class="card" style="margin-top:14px">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Meu Mapeamento Salvo (Backup AmpliTube)</div>
+            <div class="card-subtitle">Clique em <strong>Capturar</strong> e aperte o botão físico do pedal para salvar permanentemente em <span class="mono">midi_config.json</span>.</div>
+          </div>
+          ${capturingId ? `<button type="button" class="btn btn-sm btn-danger" id="btn-midi-cancel-capture">Cancelar Captura</button>` : ""}
+        </div>
+
+        <div class="stack" style="gap:8px;margin-bottom:14px">
+          ${mappings.map((m) => {
+            const isCap = capturingId === m.id;
+            const cmdText = m.midi?.summary || "Não capturado";
+            const isDefaultSlot = ["btn_a", "btn_b", "btn_c", "btn_d", "btn_ab", "btn_cd"].includes(m.id);
+            return `
+              <div class="midi-map-row ${isCap ? "capturing" : ""}" data-midi-row="${esc(m.id)}">
+                <div class="midi-btn-key">${esc(m.button)}</div>
+                <div style="display:flex;flex-direction:column;gap:4px;min-width:0">
+                  <div style="font-weight:600;font-size:12.5px">${esc(m.label)}</div>
+                  <input type="text" class="midi-role-input" data-midi-role="${esc(m.id)}" data-midi-btn="${esc(m.button)}" data-midi-label="${esc(m.label)}" value="${esc(m.amplitube_role || "")}" placeholder="Função no AmpliTube (ex.: Preset Clean, Solo, Wah…)" style="height:28px;font-size:12px" />
+                </div>
+                <span class="midi-cmd-pill ${m.midi ? "" : "empty"}">${esc(isCap ? "Pise no pedal…" : cmdText)}</span>
+                <div style="display:flex;align-items:center;gap:6px">
+                  <button type="button" class="btn btn-sm ${isCap ? "btn-brand" : ""}" data-midi-capture="${esc(m.id)}">
+                    ${isCap ? "Capturando…" : "Capturar"}
+                  </button>
+                  ${!isDefaultSlot ? `<button type="button" class="btn btn-sm btn-danger" data-midi-del="${esc(m.id)}" title="Remover slot">×</button>` : ""}
+                </div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+
+        <form id="form-midi-add-slot" class="grid-3" style="align-items:end;padding-top:10px;border-top:1px solid var(--border)">
+          <div class="field">
+            <label class="field-label">Novo Botão / Banco</label>
+            <input id="inp-midi-new-btn" type="text" placeholder="Ex.: B2-A ou EXP" required />
+          </div>
+          <div class="field">
+            <label class="field-label">Função no AmpliTube</label>
+            <input id="inp-midi-new-role" type="text" placeholder="Ex.: Banco 2 · Overdrive" />
+          </div>
+          <div>
+            <button type="submit" class="btn">Adicionar Slot</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card" style="margin-top:14px">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Configurações da Ponte & Caminhos</div>
+            <div class="card-subtitle">Salvo localmente em <span class="mono">midi_config.json</span>.</div>
+          </div>
+        </div>
+        <form id="form-midi-config" class="stack">
+          <div class="grid-2">
+            <div class="field">
+              <label class="field-label">Porta MIDI Virtual de Saída (loopMIDI)</label>
+              <input id="inp-midi-vport" type="text" list="midi-out-ports-list" value="${esc(virtualPortCfg)}" placeholder="Ex.: loopMIDI Port" />
+              <datalist id="midi-out-ports-list">
+                ${outputPorts.map((port) => `<option value="${esc(port)}"></option>`).join("")}
+              </datalist>
+            </div>
+            <div class="field">
+              <label class="field-label">Filtro de Nome BLE (opcional)</label>
+              <input id="inp-midi-filter" type="text" value="${esc(cfg.device_name_filter || "FootCtrl")}" placeholder="Ex.: FootCtrl ou Chocolate" />
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label class="field-label">Caminho do loopMIDI.exe ${s.loopmidi_exe ? "(detectado)" : "(opcional)"}</label>
+              <input id="inp-midi-looppath" type="text" value="${esc(cfg.loopmidi_path || "")}" placeholder="${esc(s.loopmidi_exe || "Auto-detectar em Program Files")}" />
+            </div>
+            <div class="field">
+              <label class="field-label">Caminho do CubeSuite.exe ${s.cubesuite_exe ? "(detectado)" : "(opcional)"}</label>
+              <input id="inp-midi-cubepath" type="text" value="${esc(cfg.cubesuite_path || "")}" placeholder="${esc(s.cubesuite_exe || "Auto-detectar ou cole o caminho")}" />
+            </div>
+          </div>
+          <div>
+            <button type="submit" class="btn btn-primary">Salvar Configurações MIDI</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
 function renderSettingsView() {
   const cfg = state.snapshot.config || {};
   const minToTray = cfg.app?.minimize_to_tray !== false;
@@ -1438,6 +1718,7 @@ function renderMain() {
   else if (state.tab === "tdagger_bora") root.innerHTML = renderBoraView();
   else if (state.tab === "dualsense") root.innerHTML = renderDualSenseView();
   else if (state.tab === "rgb_universal") root.innerHTML = renderRgbUniversalView();
+  else if (state.tab === "mvave_chocolate") root.innerHTML = renderMidiView();
   else if (state.tab === "settings") root.innerHTML = renderSettingsView();
 
   bindViewEvents();
@@ -2078,6 +2359,200 @@ function bindViewEvents() {
     };
   }
 
+  // M-Vave Chocolate (MIDI)
+  const midiBleBtn = $("#btn-midi-ble-toggle");
+  if (midiBleBtn) {
+    midiBleBtn.onclick = async () => {
+      const curSt = state.snapshot.providers.mvave_chocolate?.state?.ble_status || "disconnected";
+      const isAct = ["scanning", "connecting", "connected"].includes(curSt);
+      midiBleBtn.disabled = true;
+      try {
+        const res = isAct ? await client.disconnectMidiBle() : await client.connectMidiBle();
+        if (res.status) state.snapshot.providers.mvave_chocolate = res.status;
+        renderMain();
+        if (isAct) toast("Ponte Bluetooth BLE-MIDI desconectada.", "success");
+        else if (res.started) toast("Ponte BLE-MIDI iniciada! Procurando M-Vave Chocolate…", "success");
+        else toast(res.error || "Não foi possível iniciar a ponte BLE-MIDI.", "error");
+      } catch (err) {
+        toast(`Erro na ponte BLE-MIDI: ${err.message}`, "error");
+      } finally {
+        midiBleBtn.disabled = false;
+      }
+    };
+  }
+  const midiStartLoop = $("#btn-midi-start-loopmidi");
+  if (midiStartLoop) {
+    midiStartLoop.onclick = async () => {
+      midiStartLoop.disabled = true;
+      try {
+        const res = await client.startLoopMidi();
+        if (res.status) state.snapshot.providers.mvave_chocolate = res.status;
+        renderMain();
+        toast(res.running ? "loopMIDI iniciado em segundo plano!" : "loopMIDI.exe não encontrado automaticamente.", res.running ? "success" : "error");
+      } catch (err) {
+        toast(`Erro ao iniciar loopMIDI: ${err.message}`, "error");
+      } finally {
+        midiStartLoop.disabled = false;
+      }
+    };
+  }
+  const midiCubeBtn = $("#btn-midi-cubesuite");
+  if (midiCubeBtn) {
+    midiCubeBtn.onclick = async () => {
+      try {
+        const res = await client.launchCubeSuite();
+        toast(res.launched ? "CubeSuite aberto!" : (res.error || "CubeSuite.exe não encontrado."), res.launched ? "success" : "error");
+      } catch (err) {
+        toast(`Erro ao abrir CubeSuite: ${err.message}`, "error");
+      }
+    };
+  }
+  const midiRefBtn = $("#btn-midi-refresh");
+  if (midiRefBtn) {
+    midiRefBtn.onclick = async () => {
+      try {
+        const st = await client.getMidiStatus();
+        state.snapshot.providers.mvave_chocolate = st;
+        renderMain();
+        toast("Portas MIDI atualizadas.", "success");
+      } catch (err) {
+        toast(`Erro ao atualizar portas MIDI: ${err.message}`, "error");
+      }
+    };
+  }
+  const midiAutoRec = $("#midi-autoreconnect-switch");
+  if (midiAutoRec) {
+    midiAutoRec.onclick = async () => {
+      const next = !midiAutoRec.classList.contains("checked");
+      const res = await client.updateMidiConfig({ auto_reconnect: next });
+      if (res.status) state.snapshot.providers.mvave_chocolate = res.status;
+      renderMain();
+    };
+  }
+  const midiAutoLoop = $("#midi-autoloop-switch");
+  if (midiAutoLoop) {
+    midiAutoLoop.onclick = async () => {
+      const next = !midiAutoLoop.classList.contains("checked");
+      const res = await client.updateMidiConfig({ auto_start_loopmidi: next });
+      if (res.status) state.snapshot.providers.mvave_chocolate = res.status;
+      renderMain();
+    };
+  }
+  const midiUsbBtn = $("#btn-midi-usb-monitor");
+  if (midiUsbBtn) {
+    midiUsbBtn.onclick = async () => {
+      const active = Boolean(state.snapshot.providers.mvave_chocolate?.state?.usb_monitor_active);
+      try {
+        const res = await client.setMidiUsbMonitor(!active);
+        if (res.status) state.snapshot.providers.mvave_chocolate = res.status;
+        renderMain();
+        if (!active && res.active) toast(`Monitor USB ativo em ${res.port}.`, "success");
+        else if (!active && res.error) toast(res.error, "error");
+        else toast("Porta USB liberada.", "success");
+      } catch (err) {
+        toast(`Erro no monitor USB: ${err.message}`, "error");
+      }
+    };
+  }
+  const midiClearLog = $("#btn-midi-clear-log");
+  if (midiClearLog) {
+    midiClearLog.onclick = async () => {
+      const res = await client.clearMidiLog();
+      if (res.status) state.snapshot.providers.mvave_chocolate = res.status;
+      renderMain();
+    };
+  }
+  const midiCancelCap = $("#btn-midi-cancel-capture");
+  if (midiCancelCap) {
+    midiCancelCap.onclick = async () => {
+      const res = await client.cancelMidiCapture();
+      if (res.status) state.snapshot.providers.mvave_chocolate = res.status;
+      renderMain();
+    };
+  }
+  $$("[data-midi-capture]").forEach((btn) => {
+    btn.onclick = async () => {
+      const slotId = btn.dataset.midiCapture;
+      const curCap = state.snapshot.providers.mvave_chocolate?.state?.capturing_slot_id;
+      try {
+        const res = curCap === slotId ? await client.cancelMidiCapture() : await client.armMidiCapture(slotId);
+        if (res.status) state.snapshot.providers.mvave_chocolate = res.status;
+        renderMain();
+        if (curCap !== slotId) toast("Captura armada! Aperte o botão físico no M-Vave Chocolate.", "success");
+      } catch (err) {
+        toast(`Erro ao armar captura: ${err.message}`, "error");
+      }
+    };
+  });
+  $$("[data-midi-role]").forEach((inp) => {
+    inp.onchange = async () => {
+      try {
+        const res = await client.saveMidiMapping({
+          id: inp.dataset.midiRole,
+          button: inp.dataset.midiBtn,
+          label: inp.dataset.midiLabel,
+          amplitube_role: inp.value.trim(),
+        });
+        if (res.status) state.snapshot.providers.mvave_chocolate = res.status;
+        toast("Descrição salva em midi_config.json.", "success");
+      } catch (err) {
+        toast(`Erro ao salvar descrição: ${err.message}`, "error");
+      }
+    };
+  });
+  $$("[data-midi-del]").forEach((btn) => {
+    btn.onclick = async () => {
+      try {
+        const res = await client.deleteMidiMapping(btn.dataset.midiDel);
+        if (res.status) state.snapshot.providers.mvave_chocolate = res.status;
+        renderMain();
+        toast("Slot removido.", "success");
+      } catch (err) {
+        toast(`Erro ao remover slot: ${err.message}`, "error");
+      }
+    };
+  });
+  const formMidiAdd = $("#form-midi-add-slot");
+  if (formMidiAdd) {
+    formMidiAdd.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const btnName = $("#inp-midi-new-btn").value.trim();
+      const role = $("#inp-midi-new-role").value.trim();
+      if (!btnName) return;
+      try {
+        const res = await client.saveMidiMapping({
+          button: btnName,
+          label: `Botão ${btnName}`,
+          amplitube_role: role,
+        });
+        if (res.status) state.snapshot.providers.mvave_chocolate = res.status;
+        renderMain();
+        toast(`Slot "${btnName}" adicionado! Clique em Capturar para gravar o sinal.`, "success");
+      } catch (err) {
+        toast(`Erro ao adicionar slot: ${err.message}`, "error");
+      }
+    };
+  }
+  const formMidiCfg = $("#form-midi-config");
+  if (formMidiCfg) {
+    formMidiCfg.onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        const res = await client.updateMidiConfig({
+          virtual_port: $("#inp-midi-vport").value.trim() || "loopMIDI Port",
+          device_name_filter: $("#inp-midi-filter").value.trim(),
+          loopmidi_path: $("#inp-midi-looppath").value.trim(),
+          cubesuite_path: $("#inp-midi-cubepath").value.trim(),
+        });
+        if (res.status) state.snapshot.providers.mvave_chocolate = res.status;
+        renderMain();
+        toast("Configurações MIDI salvas em midi_config.json!", "success");
+      } catch (err) {
+        toast(`Erro ao salvar configurações MIDI: ${err.message}`, "error");
+      }
+    };
+  }
+
   // Settings
   const autoSw = $("#set-autostart-switch");
   if (autoSw) {
@@ -2277,7 +2752,7 @@ client.subscribe((event, data) => {
     state.snapshot.providers[data.provider_id] = data;
     // Evita destruir slider ou input numérico/cor enquanto o usuário está editando ativamente
     const activeEl = document.activeElement;
-    if (activeEl && activeEl.tagName === "INPUT" && ["range", "number", "color"].includes(activeEl.type)) {
+    if (activeEl && activeEl.tagName === "INPUT" && ["range", "number", "color", "text"].includes(activeEl.type)) {
       updateChrome();
     } else {
       renderMain();
