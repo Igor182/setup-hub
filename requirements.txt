@@ -1,12 +1,10 @@
-# Hardware Providers (Multiplataforma)
+# Hardware Providers (Multiplataforma: Windows e Linux)
 tinytuya>=1.15.0
 openrgb-python>=0.2.15
 hidapi>=0.14.0
-
-# Hardware Providers exclusivos do Windows (M-Vave Chocolate BLE-MIDI / loopMIDI)
-bleak>=0.22.0; sys_platform == "win32"
-mido>=1.3.2; sys_platform == "win32"
-python-rtmidi>=1.5.8; sys_platform == "win32"
+bleak>=0.22.0
+mido>=1.3.2
+python-rtmidi>=1.5.8
 
 # Core & Config
 python-dotenv>=1.0.1

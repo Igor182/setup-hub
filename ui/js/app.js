@@ -1945,7 +1945,7 @@ function renderSettingsView() {
             <button type="button" class="seg-btn ${plat.mode === "linux" ? "active" : ""}" data-platform-mode="linux">Laptop (Arch Linux / Enxuto)</button>
           </div>
           <div style="font-size:12px;color:var(--muted-fg)">
-            No perfil <strong>Laptop (Arch Linux / Enxuto)</strong>, módulos exclusivos do PC Windows (T-Dagger Bora, M-Vave Chocolate/loopMIDI e OpenRGB inativo) ficam ocultos para manter a barra lateral e o contador limpos.
+            No perfil <strong>Laptop (Arch Linux / Enxuto)</strong>, ficam visíveis <strong>Cenas Rápidas</strong>, <strong>Lâmpadas Smart</strong>, <strong>DualSense</strong> (via hidapi), <strong>M-Vave Chocolate</strong> e <strong>Configurações</strong>, ocultando apenas o teclado <strong>T-Dagger Bora</strong> do PC e o <strong>OpenRGB</strong> quando inativo.
           </div>
         </div>
       </div>
@@ -1960,6 +1960,7 @@ function renderSettingsView() {
             </div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn btn-sm" id="btn-reload-ui">Recarregar interface</button>
             <button type="button" class="btn btn-sm" id="btn-check-update" ${state.updateChecking ? "disabled" : ""}>
               ${state.updateChecking ? "Verificando…" : "Buscar atualização"}
             </button>
@@ -2032,10 +2033,14 @@ function renderSettingsView() {
             <div class="card-subtitle">Persistido diretamente em <span class="mono">devices.json</span> (ignorado no git) com recarregamento instantâneo.</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn btn-sm" id="btn-scan-lan">Buscar na rede (UDP)</button>
-            <button class="btn btn-sm btn-brand" id="btn-open-add-lamp">+ Nova Lâmpada</button>
+            <button type="button" class="btn btn-sm" id="btn-import-devices-json">Importar devices.json</button>
+            <button type="button" class="btn btn-sm" id="btn-import-scenes-json">Importar scenes.json</button>
+            <button type="button" class="btn btn-sm" id="btn-scan-lan">Buscar na rede (UDP)</button>
+            <button type="button" class="btn btn-sm btn-brand" id="btn-open-add-lamp">+ Nova Lâmpada</button>
           </div>
         </div>
+        <input id="inp-import-devices-json" type="file" accept=".json,application/json" style="display:none" />
+        <input id="inp-import-scenes-json" type="file" accept=".json,application/json" style="display:none" />
 
         <div class="stack">
           ${changedScans.length ? `
@@ -3041,6 +3046,12 @@ function bindViewEvents() {
   });
 
   // Settings — Atualizações
+  const btnReloadUi = $("#btn-reload-ui");
+  if (btnReloadUi) {
+    btnReloadUi.onclick = () => {
+      window.location.reload();
+    };
+  }
   const btnCheckUpdate = $("#btn-check-update");
   if (btnCheckUpdate) {
     btnCheckUpdate.onclick = async () => {
@@ -3138,6 +3149,46 @@ function bindViewEvents() {
   const openAddLampBtn = $("#btn-open-add-lamp");
   if (openAddLampBtn) {
     openAddLampBtn.onclick = () => openLampModal("create", {});
+  }
+
+  const btnImportDevices = $("#btn-import-devices-json");
+  const inpImportDevices = $("#inp-import-devices-json");
+  if (btnImportDevices && inpImportDevices) {
+    btnImportDevices.onclick = () => inpImportDevices.click();
+    inpImportDevices.onchange = async () => {
+      const file = inpImportDevices.files?.[0];
+      inpImportDevices.value = "";
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const res = await client.importLampsJson(text);
+        state.snapshot = await client.fetchState(false);
+        renderMain();
+        toast(`${res.imported} lâmpada(s) importada(s) em devices.json!`, "success");
+      } catch (err) {
+        toast(`Erro ao importar devices.json: ${err.message}`, "error");
+      }
+    };
+  }
+
+  const btnImportScenes = $("#btn-import-scenes-json");
+  const inpImportScenes = $("#inp-import-scenes-json");
+  if (btnImportScenes && inpImportScenes) {
+    btnImportScenes.onclick = () => inpImportScenes.click();
+    inpImportScenes.onchange = async () => {
+      const file = inpImportScenes.files?.[0];
+      inpImportScenes.value = "";
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const res = await client.importScenesJson(text);
+        state.snapshot = await client.fetchState(false);
+        renderMain();
+        toast(`${res.imported} cena(s) importada(s) em scenes_config.json!`, "success");
+      } catch (err) {
+        toast(`Erro ao importar scenes.json: ${err.message}`, "error");
+      }
+    };
   }
 
   $$("[data-apply-scan-ip]").forEach((btn) => {

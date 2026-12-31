@@ -28,8 +28,11 @@ ALL_TABS_ORDER = (
     "settings",
 )
 
-# Módulos exclusivos do setup desktop Windows (ocultos no perfil Linux/laptop)
-WINDOWS_ONLY_PROVIDERS = frozenset({"tdagger_bora", "mvave_chocolate"})
+# Módulos exclusivos do PC desktop Windows (ocultos no perfil Linux/laptop)
+WINDOWS_ONLY_PROVIDERS = frozenset({"tdagger_bora"})
+
+# Módulos sempre visíveis no perfil Linux/laptop (iluminação, DualSense hidapi e pedal MIDI)
+LINUX_ALWAYS_VISIBLE_PROVIDERS = frozenset({"smart_lamp", "dualsense", "mvave_chocolate"})
 
 
 def detect_os_profile(system_name: str | None = None) -> str:
@@ -74,7 +77,7 @@ def is_provider_visible_in_profile(
     if active_profile != "linux":
         return True
 
-    if provider_id == "smart_lamp":
+    if provider_id in LINUX_ALWAYS_VISIBLE_PROVIDERS:
         return True
 
     if provider_id in WINDOWS_ONLY_PROVIDERS:
@@ -82,11 +85,6 @@ def is_provider_visible_in_profile(
 
     st = provider_status or {}
     connected = bool(st.get("connected", False))
-    state = st.get("state") if isinstance(st.get("state"), dict) else {}
-
-    if provider_id == "dualsense":
-        # Exibe DualSense no perfil Linux quando conectado ou marcado como suportado
-        return connected or bool(state.get("linux_supported", False))
 
     if provider_id == "rgb_universal":
         # Exibe OpenRGB no perfil Linux apenas se o servidor OpenRGB estiver ativo/conectado

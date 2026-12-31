@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 import re
 import struct
+import subprocess
 import sys
 import threading
 import zlib
@@ -22,6 +23,11 @@ from typing import Any, Callable
 
 if sys.platform == "win32":
     from ctypes import wintypes
+
+try:
+    import hid as _hidapi
+except ImportError:  # pragma: no cover
+    _hidapi = None
 
 from .base import BaseProvider, ProviderStatus
 
@@ -684,19 +690,93 @@ def _format_bth_mac(addr_u64: int) -> str:
     return ":".join(f"{b:02X}" for b in octets)
 
 
+def _disconnect_dualsense_bluetooth_linux(
+    target_macs: list[str] | None = None,
+    strict_target: bool = False,
+) -> dict[str, Any]:
+    """Desconecta DualSense via `bluetoothctl disconnect` no Linux."""
+    target_mac_set = {m for m in (normalize_mac_hex(x) for x in (target_macs or [])) if m}
+    macs_to_disconnect: list[tuple[str, str]] = []
+
+    try:
+        proc = subprocess.run(
+            ["bluetoothctl", "devices", "Connected"],
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+            check=False,
+        )
+        for line in (proc.stdout or "").splitlines():
+            m = re.match(r"Device\s+([0-9A-Fa-f:]{17})\s+(.*)", line.strip())
+            if not m:
+                continue
+            mac_colon = m.group(1).upper()
+            mac_hex = normalize_mac_hex(mac_colon) or ""
+            name = m.group(2).strip()
+            name_low = name.lower()
+            if strict_target:
+                if mac_hex in target_mac_set:
+                    macs_to_disconnect.append((mac_colon, name))
+            elif (
+                (mac_hex in target_mac_set)
+                or ("dualsense" in name_low)
+                or ("wireless controller" in name_low)
+            ):
+                macs_to_disconnect.append((mac_colon, name))
+    except FileNotFoundError:
+        return {"disconnected": False, "devices": [], "error": "'bluetoothctl' não encontrado no sistema."}
+    except Exception as exc:
+        return {"disconnected": False, "devices": [], "error": str(exc)}
+
+    if not macs_to_disconnect and target_mac_set:
+        for hex_mac in target_mac_set:
+            colon = ":".join(hex_mac[i : i + 2] for i in range(0, 12, 2)).upper()
+            macs_to_disconnect.append((colon, "DualSense"))
+
+    disconnected_list: list[dict[str, str]] = []
+    errors: list[str] = []
+    for mac_colon, name in macs_to_disconnect:
+        try:
+            r = subprocess.run(
+                ["bluetoothctl", "disconnect", mac_colon],
+                capture_output=True,
+                text=True,
+                timeout=4.0,
+                check=False,
+            )
+            if r.returncode == 0:
+                disconnected_list.append({"name": name, "address": mac_colon})
+            else:
+                errors.append((r.stderr or r.stdout or f"Falha ao desconectar {mac_colon}").strip())
+        except Exception as exc:
+            errors.append(str(exc))
+
+    if disconnected_list:
+        return {"disconnected": True, "devices": disconnected_list, "error": None}
+    if errors:
+        return {"disconnected": False, "devices": [], "error": "; ".join(errors)}
+    return {
+        "disconnected": False,
+        "devices": [],
+        "error": "Nenhum DualSense conectado via Bluetooth foi encontrado para desligar.",
+    }
+
+
 def disconnect_dualsense_bluetooth_windows(
     known_hid_paths: list[str] | None = None,
     *,
     target_macs: list[str] | None = None,
     strict_target: bool = False,
 ) -> dict[str, Any]:
-    """Desconecta (e desliga) controles Sony DualSense pareados via Bluetooth usando `IOCTL_BTH_DISCONNECT_DEVICE`.
+    """Desconecta (e desliga) controles Sony DualSense pareados via Bluetooth.
 
-    Quando `strict_target=True` (desconexão individual de um `controller_id`), desconecta exclusivamente
-    o endereço MAC correspondente, preservando quaisquer outros controles DualSense conectados.
+    No Windows usa `IOCTL_BTH_DISCONNECT_DEVICE`; no Linux usa `bluetoothctl disconnect`.
     """
     if sys.platform != "win32":
-        return {"disconnected": False, "devices": [], "error": "Desligamento Bluetooth suportado apenas no Windows."}
+        return _disconnect_dualsense_bluetooth_linux(
+            target_macs=target_macs,
+            strict_target=strict_target,
+        )
     if _bth_apis is None:
         return {"disconnected": False, "devices": [], "error": "Biblioteca BluetoothAPIs.dll indisponível neste Windows."}
 
@@ -814,6 +894,7 @@ class _OpenDualSense:
     bt_mac: str | None = None
     controller_id: str = ""
     lightbar_initialized: bool = False
+    hid_dev: Any = None
 
 
 @dataclass
@@ -886,8 +967,7 @@ class _Win32DualSenseHid:
 
     def refresh(self) -> int:
         if sys.platform != "win32":
-            self.last_diagnostics = "HID nativo disponível apenas no Windows."
-            return 0
+            return self._refresh_linux_hidapi()
 
         with self._lock:
             diag_lines: list[str] = []
@@ -909,6 +989,100 @@ class _Win32DualSenseHid:
             if not discovered and not diag_lines:
                 diag_lines.append("Nenhum controle Sony DualSense (VID 0x054C) encontrado na árvore HID.")
 
+            self.last_diagnostics = "\n".join(diag_lines)
+            return len(self._devices)
+
+    def _refresh_linux_hidapi(self) -> int:
+        with self._lock:
+            if _hidapi is None:
+                self.last_diagnostics = "Biblioteca 'hidapi' não instalada no Linux."
+                return 0
+
+            diag_lines: list[str] = []
+            discovered: dict[str, dict[str, Any]] = {}
+            try:
+                enum_list = _hidapi.enumerate(SONY_VENDOR_ID, 0) or []
+            except Exception as exc:
+                self.last_diagnostics = f"Falha hidapi.enumerate: {exc}"
+                return 0
+
+            for info in enum_list:
+                pid = int(info.get("product_id") or 0)
+                if pid not in SUPPORTED_PRODUCT_IDS:
+                    continue
+                raw_path = info.get("path")
+                if not raw_path:
+                    continue
+                path_str = raw_path.decode("utf-8", errors="ignore") if isinstance(raw_path, bytes) else str(raw_path)
+                key = path_str.lower()
+
+                bus_type = int(info.get("bus_type") or 0)
+                iface = int(info.get("interface_number") if info.get("interface_number") is not None else -1)
+                # No Linux hidraw: bus_type==2 ou interface_number==-1 indica Bluetooth; caso contrário USB
+                is_bt = (bus_type == 2) or (bus_type == 0 and iface < 0)
+                transport = "bluetooth" if is_bt else "usb"
+                serial_str = str(info.get("serial_number") or "").strip()
+                bt_mac = normalize_mac_hex(serial_str) if is_bt else None
+                model_name = "DualSense Edge" if pid == DUALSENSE_EDGE_PRODUCT_ID else "DualSense"
+                ctrl_id = compute_stable_controller_id(
+                    serial_number=serial_str,
+                    bt_mac=bt_mac,
+                    device_path=path_str,
+                )
+                discovered[key] = {
+                    "raw_path": raw_path,
+                    "path": path_str,
+                    "product_id": pid,
+                    "model_name": model_name,
+                    "transport": transport,
+                    "input_len": BT_OUTPUT_REPORT_LENGTH if is_bt else 64,
+                    "output_len": BT_OUTPUT_REPORT_LENGTH if is_bt else USB_OUTPUT_REPORT_LENGTH,
+                    "feature_len": 41,
+                    "serial_number": serial_str,
+                    "bt_mac": bt_mac,
+                    "controller_id": ctrl_id,
+                }
+
+            for stale_key in [k for k in self._devices if k not in discovered]:
+                old = self._devices.pop(stale_key)
+                if old.hid_dev is not None:
+                    try:
+                        old.hid_dev.close()
+                    except Exception:
+                        pass
+
+            for key, meta in discovered.items():
+                if key in self._devices:
+                    continue
+                try:
+                    hdev = _hidapi.device()
+                    hdev.open_path(meta["raw_path"])
+                    hdev.set_nonblocking(True)
+                    if meta["transport"] == "bluetooth":
+                        try:
+                            hdev.get_feature_report(CALIBRATION_FEATURE_REPORT_ID, 41)
+                        except Exception:
+                            pass
+                    self._devices[key] = _OpenDualSense(
+                        device_path=meta["path"],
+                        product_id=meta["product_id"],
+                        model_name=meta["model_name"],
+                        transport=meta["transport"],
+                        input_len=meta["input_len"],
+                        output_len=meta["output_len"],
+                        feature_len=meta["feature_len"],
+                        handle=0,
+                        serial_number=meta["serial_number"],
+                        bt_mac=meta["bt_mac"],
+                        controller_id=meta["controller_id"],
+                        hid_dev=hdev,
+                    )
+                    diag_lines.append(f"Linux hidapi: aberto {meta['model_name']} ({meta['transport'].upper()}) em {meta['path']}")
+                except Exception as exc:
+                    diag_lines.append(f"Linux hidapi: falha ao abrir {meta['path']}: {exc}")
+
+            if not discovered and not diag_lines:
+                diag_lines.append("Nenhum controle Sony DualSense (054C:0CE6/0DF2) encontrado via hidapi.")
             self.last_diagnostics = "\n".join(diag_lines)
             return len(self._devices)
 
@@ -1092,7 +1266,20 @@ class _Win32DualSenseHid:
 
     def send_report(self, device: _OpenDualSense, report: bytes) -> bool:
         if sys.platform != "win32":
-            return False
+            with self._lock:
+                if device.hid_dev is None:
+                    return False
+                try:
+                    written = device.hid_dev.write(report)
+                    if written and written > 0:
+                        self.last_write_status = f"hidapi.write({written}B): OK"
+                        return True
+                    self.last_write_status = f"hidapi.write retornou {written}"
+                    return False
+                except Exception as exc:
+                    self._remove_broken(device.device_path.lower())
+                    self.last_write_status = f"Falha hidapi.write: {exc}"
+                    return False
 
         with self._lock:
             write_bytes = report
@@ -1129,8 +1316,23 @@ class _Win32DualSenseHid:
             return False
 
     def read_battery(self, device: _OpenDualSense, timeout_ms: int = 120) -> dict[str, Any] | None:
-        """Lê um pacote HID de entrada de forma não bloqueante (OVERLAPPED) para extrair bateria."""
-        if sys.platform != "win32" or device.input_len < 55:
+        """Lê um pacote HID de entrada de forma não bloqueante para extrair bateria."""
+        if sys.platform != "win32":
+            if device.hid_dev is None:
+                return None
+            try:
+                latest: list[int] | None = None
+                for _ in range(4):
+                    chunk = device.hid_dev.read(78, timeout_ms if latest is None else 0)
+                    if not chunk:
+                        break
+                    latest = chunk
+                if latest:
+                    return self.parse_battery_from_input_report(bytes(latest))
+            except Exception:
+                return None
+            return None
+        if device.input_len < 55:
             return None
 
         read_handle = _kernel32.CreateFileW(
@@ -1201,7 +1403,13 @@ class _Win32DualSenseHid:
     def _remove_broken(self, key: str) -> None:
         old = self._devices.pop(key, None)
         if old is not None:
-            _kernel32.CloseHandle(old.handle)
+            if sys.platform == "win32" and getattr(old, "handle", 0):
+                _kernel32.CloseHandle(old.handle)
+            elif getattr(old, "hid_dev", None) is not None:
+                try:
+                    old.hid_dev.close()
+                except Exception:
+                    pass
 
     def close_device(self, device_path: str) -> bool:
         with self._lock:
@@ -1211,6 +1419,11 @@ class _Win32DualSenseHid:
                 return False
             if sys.platform == "win32" and getattr(old, "handle", 0):
                 _kernel32.CloseHandle(old.handle)
+            elif getattr(old, "hid_dev", None) is not None:
+                try:
+                    old.hid_dev.close()
+                except Exception:
+                    pass
             return True
 
     def close_all(self) -> None:
@@ -1218,6 +1431,11 @@ class _Win32DualSenseHid:
             for dev in self._devices.values():
                 if sys.platform == "win32" and getattr(dev, "handle", 0):
                     _kernel32.CloseHandle(dev.handle)
+                elif getattr(dev, "hid_dev", None) is not None:
+                    try:
+                        dev.hid_dev.close()
+                    except Exception:
+                        pass
             self._devices.clear()
 
 

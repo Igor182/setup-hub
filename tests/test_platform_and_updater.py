@@ -48,11 +48,11 @@ def run_platform_and_updater_tests() -> None:
 
     linux_info = build_platform_info("auto", providers_status=statuses_disconnected, system_name="Linux")
     assert linux_info["active"] == "linux"
-    assert linux_info["visible_providers"] == ["smart_lamp"]
-    assert set(linux_info["hidden_providers"]) == {"tdagger_bora", "dualsense", "rgb_universal", "mvave_chocolate"}
-    assert linux_info["visible_tabs"] == ["scenes", "smart_lamp", "settings"]
+    assert linux_info["visible_providers"] == ["smart_lamp", "dualsense", "mvave_chocolate"]
+    assert set(linux_info["hidden_providers"]) == {"tdagger_bora", "rgb_universal"}
+    assert linux_info["visible_tabs"] == ["scenes", "smart_lamp", "dualsense", "mvave_chocolate", "settings"]
 
-    # No perfil Linux, DualSense e OpenRGB aparecem se conectados/disponíveis; T-Dagger Bora e M-Vave continuam ocultos
+    # No perfil Linux, OpenRGB aparece automaticamente se conectado; T-Dagger Bora continua oculto
     statuses_with_ds_and_rgb = {
         **statuses_disconnected,
         "dualsense": {"connected": True, "state": {}},
@@ -62,9 +62,9 @@ def run_platform_and_updater_tests() -> None:
     }
     linux_active_extras = build_platform_info("linux", providers_status=statuses_with_ds_and_rgb, system_name="Windows")
     assert linux_active_extras["active"] == "linux"
-    assert linux_active_extras["visible_providers"] == ["smart_lamp", "dualsense", "rgb_universal"]
-    assert set(linux_active_extras["hidden_providers"]) == {"tdagger_bora", "mvave_chocolate"}
-    assert linux_active_extras["visible_tabs"] == ["scenes", "smart_lamp", "dualsense", "rgb_universal", "settings"]
+    assert linux_active_extras["visible_providers"] == ["smart_lamp", "dualsense", "rgb_universal", "mvave_chocolate"]
+    assert set(linux_active_extras["hidden_providers"]) == {"tdagger_bora"}
+    assert linux_active_extras["visible_tabs"] == ["scenes", "smart_lamp", "dualsense", "rgb_universal", "mvave_chocolate", "settings"]
 
     # 3) API de Perfil de Plataforma + persistência + Override Manual + UI assets
     with tempfile.TemporaryDirectory() as tmp:
@@ -92,11 +92,11 @@ def run_platform_and_updater_tests() -> None:
             assert r_plat.status_code == 200
             assert r_plat.json()["mode"] == "auto"
 
-            # Override para Linux (enxuto)
+            # Override para Linux (enxuto: mantém lâmpadas, DualSense e M-Vave Chocolate)
             r_set_linux = client.put("/api/system/platform", json={"mode": "linux"})
             assert r_set_linux.status_code == 200
             assert r_set_linux.json()["platform"]["active"] == "linux"
-            assert r_set_linux.json()["platform"]["visible_providers"] == ["smart_lamp"]
+            assert r_set_linux.json()["platform"]["visible_providers"] == ["smart_lamp", "dualsense", "mvave_chocolate"]
             assert cfg_mgr.get_platform_profile_mode() == "linux"
 
             # Override para Windows (completo)
@@ -113,13 +113,45 @@ def run_platform_and_updater_tests() -> None:
             assert "platform" in st and "version" in st
             assert st["platform"]["mode"] == "windows"
 
-            # UI expõe os novos controles
+            # UI expõe os novos controles e desabilita cache para refletir atualizações imediatamente
             r_html = client.get("/")
             assert r_html.status_code == 200 and 'id="brand-platform-badge"' in r_html.text
+            assert "no-store" in r_html.headers.get("cache-control", "")
             r_js = client.get("/js/app.js")
             assert r_js.status_code == 200
-            for needle in ("data-platform-mode", "btn-check-update", "btn-apply-update", "getPlatformInfo"):
+            assert "no-store" in r_js.headers.get("cache-control", "")
+            for needle in (
+                "data-platform-mode",
+                "btn-check-update",
+                "btn-apply-update",
+                "btn-reload-ui",
+                "btn-create-scene",
+                "btn-import-devices-json",
+                "btn-import-scenes-json",
+                "getPlatformInfo",
+            ):
                 assert needle in r_js.text, f"Ausente em app.js: {needle}"
+
+            # Importação direta de devices.json e scenes.json via API desktop
+            r_imp_dev = client.post(
+                "/api/lamps/import",
+                json={
+                    "content": '[{"name":"Luminária Importada","id":"eb_imp_01","key":"0123456789abcdef","ip":"192.168.1.77","version":"3.4","category":"dj"}]',
+                },
+            )
+            assert r_imp_dev.status_code == 200
+            assert r_imp_dev.json()["imported"] == 1
+            assert r_imp_dev.json()["lamps"][0]["device_id"] == "eb_imp_01"
+
+            r_imp_sc = client.post(
+                "/api/scenes/import",
+                json={
+                    "content": '{"scenes":[{"id":"leitura_imp","name":"Leitura","actions":{"smart_lamp":{"power":true,"mode":"white","brightness":600,"colour_temp":300}}}]}',
+                },
+            )
+            assert r_imp_sc.status_code == 200
+            assert r_imp_sc.json()["imported"] == 1
+            assert any(s["id"] == "leitura_imp" for s in r_imp_sc.json()["scenes"])
 
             # 4) Endpoint /api/update/check com mock de git (atualização disponível)
             with patch(

@@ -208,6 +208,14 @@ export class HubClient {
     return this._json("POST", "/api/lamps/test", payload);
   }
 
+  async importLampsJson(content) {
+    return this._json("POST", "/api/lamps/import", { content });
+  }
+
+  async importScenesJson(content) {
+    return this._json("POST", "/api/scenes/import", { content });
+  }
+
   async getAutostart() {
     return this._json("GET", "/api/system/autostart");
   }

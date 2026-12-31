@@ -74,10 +74,9 @@ class SetupHubManager:
                 pass
 
     def start_background_watchers(self) -> None:
-        """Inicia o monitor de jogos e a auto-detecção (hot-plug 1.5s) do DualSense."""
-        if self.get_platform_info().get("active") != "windows":
-            return
-        self.game_monitor.start()
+        """Inicia o monitor de jogos (Windows) e a auto-detecção (hot-plug 1.5s) do DualSense."""
+        if self.get_platform_info().get("active") == "windows":
+            self.game_monitor.start()
         ds_provider = self.providers.get("dualsense")
         if isinstance(ds_provider, DualSenseProvider):
             ds_provider.start_hotplug_watcher(

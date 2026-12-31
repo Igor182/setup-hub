@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import Body, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -20,7 +20,7 @@ from core.game_monitor import list_running_processes
 from core.hub import SetupHubManager
 from core.paths import get_resource_dir
 from core.updater import apply_update, check_for_updates, get_current_version_info
-from providers.smart_lamp import scan_lan_devices, test_lamp_connection
+from providers.smart_lamp import _parse_wizard_entry, scan_lan_devices, test_lamp_connection
 from windows.autostart import is_autostart_enabled, set_autostart
 
 UI_DIR = get_resource_dir() / "ui"
@@ -60,6 +60,11 @@ class SmartLampTestRequest(BaseModel):
     version: float = 3.3
     bulb_type: str = "B"
     timeout: float = 3.0
+
+
+class JsonImportRequest(BaseModel):
+    content: str = ""
+    data: Any = None
 
 
 class ConfigUpdateRequest(BaseModel):
@@ -212,6 +217,16 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def disable_ui_asset_cache(request: Request, call_next):
+        response = await call_next(request)
+        path = request.url.path
+        if path in ("/", "/index.html") or path.startswith(("/js/", "/css/")):
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+            response.headers["Pragma"] = "no-cache"
+            response.headers["Expires"] = "0"
+        return response
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
@@ -653,6 +668,93 @@ def create_app(
     @app.post("/api/lamps/reload")
     def reload_lamps() -> dict[str, Any]:
         return manager.reload_smart_lamps()
+
+    @app.post("/api/lamps/import")
+    def import_lamps_json(body: JsonImportRequest) -> dict[str, Any]:
+        import json as _json
+
+        raw = body.data
+        if raw is None and body.content.strip():
+            try:
+                raw = _json.loads(body.content)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"JSON inválido: {exc}") from exc
+        if raw is None:
+            raise HTTPException(status_code=400, detail="Envie o conteúdo de devices.json em 'content' ou 'data'.")
+
+        entries: list[dict[str, Any]] = []
+        if isinstance(raw, list):
+            entries = [item for item in raw if isinstance(item, dict)]
+        elif isinstance(raw, dict):
+            if isinstance(raw.get("smart_lamps"), list):
+                entries.extend(item for item in raw["smart_lamps"] if isinstance(item, dict))
+            if isinstance(raw.get("devices"), list):
+                entries.extend(item for item in raw["devices"] if isinstance(item, dict))
+            if isinstance(raw.get("smart_lamp"), dict):
+                entries.append(raw["smart_lamp"])
+            if not entries and (raw.get("id") or raw.get("device_id")):
+                entries.append(raw)
+        else:
+            raise HTTPException(status_code=400, detail="Formato de devices.json não reconhecido.")
+
+        imported: list[dict[str, Any]] = []
+        for item in entries:
+            parsed = _parse_wizard_entry(item, source="import")
+            if parsed is None:
+                continue
+            saved = manager.config_manager.upsert_smart_lamp(
+                name=parsed.name,
+                device_id=parsed.device_id,
+                local_key=parsed.local_key,
+                ip_address=parsed.ip_address,
+                version=parsed.version,
+                bulb_type=parsed.bulb_type,
+                mac=parsed.mac,
+            )
+            imported.append(saved.to_dict(include_secret=False))
+
+        if not imported:
+            raise HTTPException(
+                status_code=400,
+                detail="Nenhuma lâmpada válida encontrada no JSON (verifique id/device_id e key/local_key).",
+            )
+
+        status = manager.reload_smart_lamps()
+        return {"imported": len(imported), "lamps": imported, "status": status}
+
+    @app.post("/api/scenes/import")
+    def import_scenes_json(body: JsonImportRequest) -> dict[str, Any]:
+        import json as _json
+
+        raw = body.data
+        if raw is None and body.content.strip():
+            try:
+                raw = _json.loads(body.content)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"JSON inválido: {exc}") from exc
+        if raw is None:
+            raise HTTPException(status_code=400, detail="Envie o conteúdo de scenes_config.json em 'content' ou 'data'.")
+
+        scene_list = raw.get("scenes") if isinstance(raw, dict) else raw
+        if not isinstance(scene_list, list):
+            raise HTTPException(status_code=400, detail="JSON deve conter uma lista de cenas ou o campo 'scenes'.")
+
+        imported_count = 0
+        for item in scene_list:
+            if not isinstance(item, dict):
+                continue
+            if not str(item.get("id") or "").strip():
+                continue
+            manager.upsert_scene(item)
+            imported_count += 1
+
+        if imported_count == 0:
+            raise HTTPException(status_code=400, detail="Nenhuma cena válida encontrada no JSON.")
+
+        return {
+            "imported": imported_count,
+            "scenes": manager.scene_engine.list_scenes(),
+        }
 
     @app.post("/api/lamps/scan")
     def scan_lamps(max_retry: int = 6, apply_ips: bool = False) -> dict[str, Any]:
