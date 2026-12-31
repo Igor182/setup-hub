@@ -22,6 +22,10 @@ const state = {
   scannedLamps: [],
   runningProcesses: [],
   editingSceneId: null,
+  lampModal: null,
+  lampDeleteConfirmId: null,
+  lampTestResults: {},
+  testingLampIds: {},
   snapshot: {
     providers: {},
     scenes: [],
@@ -661,7 +665,8 @@ function renderSmartLampView() {
           <h1 class="page-title">Lâmpadas Smart</h1>
           <p class="page-desc">Controle local via Tuya LAN com descoberta automática de IP — pronto para 1 ou múltiplas lâmpadas.</p>
         </div>
-        <div style="display:flex;gap:8px">
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-sm btn-brand" id="btn-open-add-lamp">+ Nova Lâmpada</button>
           <button class="btn btn-sm" id="btn-reload-lamps">Recarregar devices.json</button>
           <button class="btn btn-sm" id="btn-reconnect-lamp">Reconectar</button>
         </div>
@@ -763,6 +768,7 @@ function renderSmartLampView() {
         </div>
       </div>
     </div>
+    ${renderLampModals()}
   `;
 }
 
@@ -1623,18 +1629,187 @@ function renderMidiView() {
   `;
 }
 
+function getConfiguredLampsForUi() {
+  const cfgLamps = state.snapshot.config?.smart_lamps || [];
+  const liveLamps = state.snapshot.providers.smart_lamp?.state?.lamps || [];
+  const liveById = new Map(liveLamps.map((l) => [l.device_id, l]));
+  const merged = new Map();
+
+  for (const cfg of cfgLamps) {
+    const live = liveById.get(cfg.device_id) || {};
+    merged.set(cfg.device_id, {
+      device_id: cfg.device_id,
+      name: cfg.name || live.name || cfg.device_id,
+      ip_address: live.ip_address || cfg.ip_address || "",
+      configured_ip: cfg.ip_address || "",
+      version: String(cfg.version ?? live.version ?? "3.3"),
+      bulb_type: String(cfg.bulb_type || live.bulb_type || "B").toUpperCase(),
+      mac: cfg.mac || "",
+      connected: Boolean(live.connected),
+      error: live.error || null,
+    });
+  }
+  for (const live of liveLamps) {
+    if (!merged.has(live.device_id)) {
+      merged.set(live.device_id, {
+        device_id: live.device_id,
+        name: live.name || live.device_id,
+        ip_address: live.ip_address || "",
+        configured_ip: live.configured_ip || live.ip_address || "",
+        version: String(live.version ?? "3.3"),
+        bulb_type: String(live.bulb_type || "B").toUpperCase(),
+        mac: "",
+        connected: Boolean(live.connected),
+        error: live.error || null,
+      });
+    }
+  }
+  return [...merged.values()];
+}
+
+function openLampModal(mode = "create", initial = {}) {
+  state.lampModal = {
+    mode,
+    original_device_id: mode === "edit" ? (initial.device_id || null) : null,
+    name: initial.name || "",
+    device_id: initial.device_id || "",
+    ip_address: initial.ip_address || initial.configured_ip || "",
+    local_key: initial.local_key || "",
+    version: String(initial.version || "3.3"),
+    bulb_type: String(initial.bulb_type || "B").toUpperCase(),
+    mac: initial.mac || "",
+    showKey: false,
+    testing: false,
+    scanning: false,
+    feedback: null,
+  };
+  renderMain();
+}
+
+function renderLampModals() {
+  let html = "";
+  const m = state.lampModal;
+  if (m) {
+    const isEdit = m.mode === "edit";
+    const verNorm = m.version.startsWith("3.5") ? "3.5" : m.version.startsWith("3.4") ? "3.4" : "3.3";
+    html += `
+      <div id="lamp-modal-backdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="${isEdit ? "Editar Lâmpada Smart" : "Adicionar Lâmpada Smart"}">
+        <form id="form-lamp-modal" class="modal-dialog" style="max-width:560px">
+          <div class="modal-header">
+            <div>
+              <div class="card-title">${isEdit ? `Editar Lâmpada: ${esc(m.name || m.device_id)}` : "Adicionar Nova Lâmpada Tuya"}</div>
+              <div class="card-subtitle">Salvo diretamente em <span class="mono">devices.json</span> com recarregamento imediato.</div>
+            </div>
+            <button type="button" id="btn-close-lamp-modal" class="btn btn-sm">Fechar</button>
+          </div>
+
+          <div class="modal-body">
+            <div class="grid-2">
+              <div class="field">
+                <label class="field-label">Nome</label>
+                <input id="lm-name" type="text" value="${esc(m.name)}" placeholder="Ex.: Quarto - Lâmpada" required />
+              </div>
+              <div class="field">
+                <label class="field-label">Device ID</label>
+                <input id="lm-id" type="text" value="${esc(m.device_id)}" placeholder="ID Tuya (ex: eb1234...)" required />
+              </div>
+            </div>
+
+            <div class="field">
+              <label class="field-label">Endereço IP local (TCP 6668)</label>
+              <div class="input-action-row">
+                <input id="lm-ip" type="text" value="${esc(m.ip_address)}" placeholder="Ex.: 192.168.1.50 (ou vazio p/ Auto-IP)" />
+                <button type="button" id="btn-lm-scan-udp" class="btn btn-sm" ${m.scanning ? "disabled" : ""}>
+                  ${m.scanning ? "Buscando…" : "Buscar na rede (UDP)"}
+                </button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label class="field-label">Local Key ${isEdit ? "(opcional ao editar — deixe vazio para manter a atual)" : "(16 caracteres)"}</label>
+              <div class="input-action-row">
+                <input id="lm-key" type="${m.showKey ? "text" : "password"}" value="${esc(m.local_key)}" placeholder="${isEdit ? "Manter Local Key atual" : "Chave local Tuya (16 chars)"}" ${isEdit ? "" : "required"} />
+                <button type="button" id="btn-lm-toggle-key" class="btn btn-sm">${m.showKey ? "Ocultar" : "Mostrar"}</button>
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="field">
+                <label class="field-label">Versão do Protocolo Tuya</label>
+                <select id="lm-ver">
+                  <option value="3.3" ${verNorm === "3.3" ? "selected" : ""}>v3.3</option>
+                  <option value="3.4" ${verNorm === "3.4" ? "selected" : ""}>v3.4</option>
+                  <option value="3.5" ${verNorm === "3.5" ? "selected" : ""}>v3.5</option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="field-label">Tipo de Lâmpada (DPs)</label>
+                <select id="lm-type">
+                  <option value="B" ${m.bulb_type === "B" ? "selected" : ""}>Tipo B (DPs 20–25 · Padrão)</option>
+                  <option value="A" ${m.bulb_type === "A" ? "selected" : ""}>Tipo A (DPs 1–5 · Legado)</option>
+                  <option value="C" ${m.bulb_type === "C" ? "selected" : ""}>Tipo C (Branca / Dimmer)</option>
+                </select>
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+              <button type="button" id="btn-lm-test" class="btn btn-sm" ${m.testing ? "disabled" : ""}>
+                ${m.testing ? "Testando TCP 6668…" : "Testar conexão (TCP 6668)"}
+              </button>
+              ${m.feedback ? `<span class="lamp-test-pill ${m.feedback.ok ? "ok" : "err"}">${esc(m.feedback.text)}</span>` : ""}
+            </div>
+          </div>
+
+          <div class="modal-footer">
+            <button type="button" id="btn-cancel-lamp-modal" class="btn">Cancelar</button>
+            <button type="submit" class="btn btn-brand">Salvar Lâmpada</button>
+          </div>
+        </form>
+      </div>
+    `;
+  }
+
+  if (state.lampDeleteConfirmId) {
+    const target = getConfiguredLampsForUi().find((l) => l.device_id === state.lampDeleteConfirmId);
+    const label = target ? `${target.name} (${target.device_id})` : state.lampDeleteConfirmId;
+    html += `
+      <div id="lamp-delete-backdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Remover Lâmpada">
+        <div class="modal-dialog" style="max-width:440px">
+          <div class="modal-header">
+            <div class="card-title">Remover lâmpada?</div>
+          </div>
+          <div class="modal-body">
+            <p style="margin:0;color:var(--muted-fg);font-size:13.5px">
+              Tem certeza que deseja remover <strong style="color:var(--fg)">${esc(label)}</strong> do <span class="mono">devices.json</span>?
+            </p>
+          </div>
+          <div class="modal-footer">
+            <button type="button" id="btn-cancel-delete-lamp" class="btn">Cancelar</button>
+            <button type="button" id="btn-confirm-delete-lamp" class="btn btn-danger">Remover</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  return html;
+}
+
 function renderSettingsView() {
   const cfg = state.snapshot.config || {};
   const minToTray = cfg.app?.minimize_to_tray !== false;
   const openrgbHost = cfg.rgb_universal?.openrgb_host || "127.0.0.1";
   const openrgbPort = cfg.rgb_universal?.openrgb_port || 6742;
+  const lamps = getConfiguredLampsForUi();
+  const changedScans = state.scannedLamps.filter((d) => d.matched_lamp_id && d.ip_changed);
+  const newScans = state.scannedLamps.filter((d) => !d.matched_lamp_id);
 
   return `
     <div class="page-wrap">
       <div class="page-header">
         <div>
           <h1 class="page-title">Configurações</h1>
-          <p class="page-desc">Inicialização com o Windows, bandeja do sistema e cadastro de lâmpadas Tuya LAN.</p>
+          <p class="page-desc">Inicialização com o Windows, bandeja do sistema e gerenciamento completo de lâmpadas Tuya LAN.</p>
         </div>
       </div>
 
@@ -1666,35 +1841,87 @@ function renderSettingsView() {
       <div class="card">
         <div class="card-header">
           <div>
-            <div class="card-title">Adicionar / Atualizar Lâmpada Smart (Tuya LAN)</div>
-            <div class="card-subtitle">Salvo localmente em <span class="mono">config/devices.json</span> (protegido no .gitignore). Você também pode editar <span class="mono">devices.json</span> na raiz.</div>
+            <div class="card-title">Gerenciar Lâmpadas Smart (Tuya LAN)</div>
+            <div class="card-subtitle">Persistido diretamente em <span class="mono">devices.json</span> (ignorado no git) com recarregamento instantâneo.</div>
           </div>
-          <button class="btn btn-sm" id="btn-scan-lan">Escanear LAN</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-sm" id="btn-scan-lan">Buscar na rede (UDP)</button>
+            <button class="btn btn-sm btn-brand" id="btn-open-add-lamp">+ Nova Lâmpada</button>
+          </div>
         </div>
 
-        ${state.scannedLamps.length ? `
-          <div class="pill-bar">
-            ${state.scannedLamps.map((d, i) => `
-              <button class="pill-btn" data-fill-scan="${i}">
-                <span class="dot brand"></span>
-                <span class="mono">${esc(d.ip_address)}</span> · ${esc(d.device_id.slice(0, 8))}… (v${esc(d.version)})
-              </button>
-            `).join("")}
-          </div>
-        ` : ""}
+        <div class="stack">
+          ${changedScans.length ? `
+            <div class="stack" style="gap:8px">
+              ${changedScans.map((d) => `
+                <div class="lamp-ip-alert">
+                  <div>
+                    <strong>IP alterado detectado:</strong> ${esc(d.matched_lamp_name)} ·
+                    <span class="mono">${esc(d.current_ip || "sem IP")} → ${esc(d.ip_address)}</span> (v${esc(d.version)})
+                  </div>
+                  <button class="btn btn-sm btn-brand" data-apply-scan-ip="${esc(d.matched_lamp_id)}" data-scan-ip="${esc(d.ip_address)}" data-scan-ver="${esc(d.version)}" data-scan-mac="${esc(d.mac || "")}">
+                    Aplicar novo IP
+                  </button>
+                </div>
+              `).join("")}
+            </div>
+          ` : ""}
 
-        <form id="form-add-lamp" class="stack">
-          <div class="grid-2">
-            <div class="field"><label class="field-label">Nome</label><input id="inp-lamp-name" type="text" placeholder="Ex.: Luminária Mesa" required /></div>
-            <div class="field"><label class="field-label">Device ID</label><input id="inp-lamp-id" type="text" placeholder="ID Tuya" required /></div>
-          </div>
-          <div class="grid-3">
-            <div class="field"><label class="field-label">Local Key</label><input id="inp-lamp-key" type="password" placeholder="Chave local Tuya" required /></div>
-            <div class="field"><label class="field-label">IP (opcional — Auto)</label><input id="inp-lamp-ip" type="text" placeholder="Deixe vazio p/ Auto-IP" /></div>
-            <div class="field"><label class="field-label">Versão</label><input id="inp-lamp-ver" type="text" value="3.3" /></div>
-          </div>
-          <div><button type="submit" class="btn btn-primary">Salvar Lâmpada e Recarregar</button></div>
-        </form>
+          ${newScans.length ? `
+            <div>
+              <div style="font-size:12px;color:var(--muted-fg);margin-bottom:6px">Novos dispositivos encontrados via UDP (6666/6667):</div>
+              <div class="pill-bar" style="margin-bottom:0">
+                ${newScans.map((d) => `
+                  <button class="pill-btn" data-add-from-scan="${esc(d.device_id)}" data-scan-ip="${esc(d.ip_address)}" data-scan-ver="${esc(d.version)}" data-scan-mac="${esc(d.mac || "")}">
+                    <span class="dot brand"></span>
+                    <span class="mono">${esc(d.ip_address)}</span> · ${esc(d.device_id.slice(0, 10))}… (v${esc(d.version)}) · <strong>Cadastrar</strong>
+                  </button>
+                `).join("")}
+              </div>
+            </div>
+          ` : ""}
+
+          ${lamps.length ? `
+            <div class="lamp-mgmt-list">
+              ${lamps.map((l) => {
+                const tr = state.lampTestResults[l.device_id];
+                const isTesting = Boolean(state.testingLampIds[l.device_id]);
+                return `
+                  <div class="lamp-mgmt-row">
+                    <div class="lamp-mgmt-info">
+                      <div class="lamp-mgmt-title">
+                        <span class="dot ${l.connected ? "online" : "warning"}"></span>
+                        <span>${esc(l.name)}</span>
+                        <span class="mono" style="font-size:11px;color:var(--muted-fg)">v${esc(l.version)} · Tipo ${esc(l.bulb_type)}</span>
+                      </div>
+                      <div class="lamp-mgmt-meta mono">
+                        ID: ${esc(l.device_id)} · IP: ${esc(l.ip_address || "Auto (UDP)")}
+                      </div>
+                      ${tr ? `
+                        <div style="margin-top:4px">
+                          <span class="lamp-test-pill ${tr.ok ? "ok" : "err"}">
+                            ${tr.ok ? `TCP 6668 OK · ${tr.latency_ms} ms` : esc(tr.error || "Falha TCP 6668")}
+                          </span>
+                        </div>
+                      ` : (l.error ? `<div style="font-size:11.5px;color:#fca5a5;margin-top:2px">${esc(l.error)}</div>` : "")}
+                    </div>
+                    <div class="lamp-mgmt-actions">
+                      <button class="btn btn-sm" data-test-lamp="${esc(l.device_id)}" ${isTesting ? "disabled" : ""}>
+                        ${isTesting ? "Testando…" : "Testar"}
+                      </button>
+                      <button class="btn btn-sm" data-edit-lamp="${esc(l.device_id)}">Editar</button>
+                      <button class="btn btn-sm btn-danger" data-delete-lamp="${esc(l.device_id)}">Remover</button>
+                    </div>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          ` : `
+            <div class="hint-box">
+              Nenhuma lâmpada cadastrada ainda. Clique em <strong>+ Nova Lâmpada</strong> ou em <strong>Buscar na rede (UDP)</strong>.
+            </div>
+          `}
+        </div>
       </div>
 
       <div class="card">
@@ -1706,6 +1933,7 @@ function renderSettingsView() {
         </form>
       </div>
     </div>
+    ${renderLampModals()}
   `;
 }
 
@@ -2578,47 +2806,280 @@ function bindViewEvents() {
   if (scanBtn) {
     scanBtn.onclick = async () => {
       scanBtn.disabled = true;
-      scanBtn.textContent = "Escaneando…";
+      scanBtn.textContent = "Buscando UDP…";
       try {
-        const res = await client.scanLamps();
+        const res = await client.scanLamps(false);
         state.scannedLamps = res.devices || [];
-        toast(`${state.scannedLamps.length} dispositivo(s) Tuya encontrado(s) na LAN.`, "success");
+        const changedCount = state.scannedLamps.filter((d) => d.matched_lamp_id && d.ip_changed).length;
+        toast(
+          changedCount
+            ? `${state.scannedLamps.length} dispositivo(s) encontrados — ${changedCount} IP(s) alterado(s).`
+            : `${state.scannedLamps.length} dispositivo(s) Tuya encontrado(s) na LAN.`,
+          "success",
+        );
         renderMain();
       } catch (err) {
-        toast(`Erro no scan: ${err.message}`, "error");
+        toast(`Erro no scan UDP: ${err.message}`, "error");
       } finally {
         scanBtn.disabled = false;
       }
     };
   }
-  $$("[data-fill-scan]").forEach((btn) => {
-    btn.onclick = () => {
-      const dev = state.scannedLamps[Number(btn.dataset.fillScan)];
-      if (!dev) return;
-      $("#inp-lamp-id").value = dev.device_id || "";
-      $("#inp-lamp-ip").value = dev.ip_address || "";
-      $("#inp-lamp-ver").value = dev.version || "3.3";
-      toast("Campos preenchidos com o dispositivo escaneado.", "success");
+
+  const openAddLampBtn = $("#btn-open-add-lamp");
+  if (openAddLampBtn) {
+    openAddLampBtn.onclick = () => openLampModal("create", {});
+  }
+
+  $$("[data-apply-scan-ip]").forEach((btn) => {
+    btn.onclick = async () => {
+      const devId = btn.dataset.applyScanIp;
+      const lamp = getConfiguredLampsForUi().find((l) => l.device_id === devId);
+      if (!lamp) return;
+      btn.disabled = true;
+      try {
+        await client.updateLamp(devId, {
+          name: lamp.name,
+          device_id: lamp.device_id,
+          local_key: "",
+          ip_address: btn.dataset.scanIp || "",
+          version: parseFloat(btn.dataset.scanVer || lamp.version || "3.3") || 3.3,
+          bulb_type: lamp.bulb_type || "B",
+          mac: btn.dataset.scanMac || lamp.mac || "",
+        });
+        state.scannedLamps = state.scannedLamps.map((d) =>
+          d.matched_lamp_id === devId ? { ...d, ip_changed: false, current_ip: btn.dataset.scanIp } : d,
+        );
+        state.snapshot = await client.fetchState(false);
+        toast(`IP de "${lamp.name}" atualizado para ${btn.dataset.scanIp}!`, "success");
+        renderMain();
+      } catch (err) {
+        toast(`Erro ao aplicar IP: ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+      }
     };
   });
-  const formLamp = $("#form-add-lamp");
-  if (formLamp) {
-    formLamp.onsubmit = async (ev) => {
-      ev.preventDefault();
+
+  $$("[data-add-from-scan]").forEach((btn) => {
+    btn.onclick = () => {
+      const devId = btn.dataset.addFromScan || "";
+      openLampModal("create", {
+        name: `Lâmpada ${devId.slice(-4)}`,
+        device_id: devId,
+        ip_address: btn.dataset.scanIp || "",
+        version: btn.dataset.scanVer || "3.3",
+        mac: btn.dataset.scanMac || "",
+      });
+    };
+  });
+
+  $$("[data-edit-lamp]").forEach((btn) => {
+    btn.onclick = () => {
+      const devId = btn.dataset.editLamp;
+      const lamp = getConfiguredLampsForUi().find((l) => l.device_id === devId);
+      if (lamp) openLampModal("edit", lamp);
+    };
+  });
+
+  $$("[data-delete-lamp]").forEach((btn) => {
+    btn.onclick = () => {
+      state.lampDeleteConfirmId = btn.dataset.deleteLamp;
+      renderMain();
+    };
+  });
+
+  $$("[data-test-lamp]").forEach((btn) => {
+    btn.onclick = async () => {
+      const devId = btn.dataset.testLamp;
+      const lamp = getConfiguredLampsForUi().find((l) => l.device_id === devId);
+      if (!lamp) return;
+      state.testingLampIds[devId] = true;
+      renderMain();
       try {
-        await client.saveLamp({
-          name: $("#inp-lamp-name").value.trim(),
-          device_id: $("#inp-lamp-id").value.trim(),
-          local_key: $("#inp-lamp-key").value.trim(),
-          ip_address: $("#inp-lamp-ip").value.trim(),
-          version: parseFloat($("#inp-lamp-ver").value || "3.3") || 3.3,
+        const res = await client.testLamp({
+          device_id: lamp.device_id,
+          ip_address: lamp.ip_address || lamp.configured_ip || "",
+          version: parseFloat(lamp.version || "3.3") || 3.3,
+          bulb_type: lamp.bulb_type || "B",
         });
-        toast("Lâmpada salva e carregada!", "success");
-        formLamp.reset();
+        state.lampTestResults[devId] = res;
+        toast(
+          res.ok ? `${lamp.name}: TCP 6668 OK (${res.latency_ms} ms)` : `${lamp.name}: ${res.error}`,
+          res.ok ? "success" : "error",
+        );
+      } catch (err) {
+        state.lampTestResults[devId] = { ok: false, error: err.message };
+        toast(`Erro ao testar ${lamp.name}: ${err.message}`, "error");
+      } finally {
+        delete state.testingLampIds[devId];
+        renderMain();
+      }
+    };
+  });
+
+  // Eventos do Modal de Lâmpada (Adicionar / Editar / Testar / Buscar UDP)
+  const syncLampModalDraft = () => {
+    if (!state.lampModal) return;
+    state.lampModal.name = $("#lm-name")?.value ?? state.lampModal.name;
+    state.lampModal.device_id = $("#lm-id")?.value ?? state.lampModal.device_id;
+    state.lampModal.ip_address = $("#lm-ip")?.value ?? state.lampModal.ip_address;
+    state.lampModal.local_key = $("#lm-key")?.value ?? state.lampModal.local_key;
+    state.lampModal.version = $("#lm-ver")?.value ?? state.lampModal.version;
+    state.lampModal.bulb_type = $("#lm-type")?.value ?? state.lampModal.bulb_type;
+  };
+
+  const closeLampModal = () => {
+    state.lampModal = null;
+    renderMain();
+  };
+
+  const lampBackdrop = $("#lamp-modal-backdrop");
+  if (lampBackdrop) {
+    lampBackdrop.onclick = (ev) => {
+      if (ev.target === lampBackdrop) closeLampModal();
+    };
+  }
+  const btnCloseLm = $("#btn-close-lamp-modal");
+  if (btnCloseLm) btnCloseLm.onclick = closeLampModal;
+  const btnCancelLm = $("#btn-cancel-lamp-modal");
+  if (btnCancelLm) btnCancelLm.onclick = closeLampModal;
+
+  const btnToggleLmKey = $("#btn-lm-toggle-key");
+  if (btnToggleLmKey) {
+    btnToggleLmKey.onclick = () => {
+      syncLampModalDraft();
+      state.lampModal.showKey = !state.lampModal.showKey;
+      renderMain();
+    };
+  }
+
+  const btnLmScanUdp = $("#btn-lm-scan-udp");
+  if (btnLmScanUdp) {
+    btnLmScanUdp.onclick = async () => {
+      syncLampModalDraft();
+      state.lampModal.scanning = true;
+      state.lampModal.feedback = null;
+      renderMain();
+      try {
+        const res = await client.scanLamps(false);
+        const devices = res.devices || [];
+        state.scannedLamps = devices;
+        const wantedId = (state.lampModal.device_id || "").trim();
+        const match = (wantedId && devices.find((d) => d.device_id === wantedId)) || devices[0];
+        if (match) {
+          state.lampModal.ip_address = match.ip_address || state.lampModal.ip_address;
+          if (!state.lampModal.device_id && match.device_id) state.lampModal.device_id = match.device_id;
+          if (match.version) state.lampModal.version = String(match.version);
+          if (match.mac) state.lampModal.mac = match.mac;
+          state.lampModal.feedback = { ok: true, text: `UDP: ${match.ip_address} (v${match.version})` };
+        } else {
+          state.lampModal.feedback = { ok: false, text: "Nenhum dispositivo encontrado via UDP." };
+        }
+      } catch (err) {
+        state.lampModal.feedback = { ok: false, text: `Erro UDP: ${err.message}` };
+      } finally {
+        if (state.lampModal) state.lampModal.scanning = false;
+        renderMain();
+      }
+    };
+  }
+
+  const btnLmTest = $("#btn-lm-test");
+  if (btnLmTest) {
+    btnLmTest.onclick = async () => {
+      syncLampModalDraft();
+      state.lampModal.testing = true;
+      state.lampModal.feedback = null;
+      renderMain();
+      try {
+        const res = await client.testLamp({
+          device_id: state.lampModal.device_id.trim(),
+          local_key: state.lampModal.local_key.trim(),
+          ip_address: state.lampModal.ip_address.trim(),
+          version: parseFloat(state.lampModal.version || "3.3") || 3.3,
+          bulb_type: state.lampModal.bulb_type || "B",
+        });
+        state.lampModal.feedback = {
+          ok: Boolean(res.ok),
+          text: res.ok ? `TCP 6668 OK · ${res.latency_ms} ms` : (res.error || "Falha na conexão"),
+        };
+      } catch (err) {
+        state.lampModal.feedback = { ok: false, text: err.message };
+      } finally {
+        if (state.lampModal) state.lampModal.testing = false;
+        renderMain();
+      }
+    };
+  }
+
+  const formLampModal = $("#form-lamp-modal");
+  if (formLampModal) {
+    formLampModal.onsubmit = async (ev) => {
+      ev.preventDefault();
+      syncLampModalDraft();
+      const m = state.lampModal;
+      const payload = {
+        name: m.name.trim(),
+        device_id: m.device_id.trim(),
+        local_key: m.local_key.trim(),
+        ip_address: m.ip_address.trim(),
+        version: parseFloat(m.version || "3.3") || 3.3,
+        bulb_type: m.bulb_type || "B",
+        mac: m.mac || "",
+      };
+      try {
+        if (m.mode === "edit" && m.original_device_id) {
+          await client.updateLamp(m.original_device_id, payload);
+          toast(`Lâmpada "${payload.name}" atualizada em devices.json!`, "success");
+        } else {
+          await client.saveLamp(payload);
+          toast(`Lâmpada "${payload.name}" adicionada em devices.json!`, "success");
+        }
+        state.lampModal = null;
         state.snapshot = await client.fetchState(false);
         renderMain();
       } catch (err) {
         toast(`Erro ao salvar lâmpada: ${err.message}`, "error");
+      }
+    };
+  }
+
+  // Confirmação de remoção de lâmpada
+  const delBackdrop = $("#lamp-delete-backdrop");
+  if (delBackdrop) {
+    delBackdrop.onclick = (ev) => {
+      if (ev.target === delBackdrop) {
+        state.lampDeleteConfirmId = null;
+        renderMain();
+      }
+    };
+  }
+  const btnCancelDel = $("#btn-cancel-delete-lamp");
+  if (btnCancelDel) {
+    btnCancelDel.onclick = () => {
+      state.lampDeleteConfirmId = null;
+      renderMain();
+    };
+  }
+  const btnConfirmDel = $("#btn-confirm-delete-lamp");
+  if (btnConfirmDel) {
+    btnConfirmDel.onclick = async () => {
+      const targetId = state.lampDeleteConfirmId;
+      if (!targetId) return;
+      btnConfirmDel.disabled = true;
+      try {
+        await client.deleteLamp(targetId);
+        delete state.lampTestResults[targetId];
+        if (state.selectedLampId === targetId) state.selectedLampId = "all";
+        state.lampDeleteConfirmId = null;
+        state.snapshot = await client.fetchState(false);
+        toast("Lâmpada removida do devices.json!", "success");
+        renderMain();
+      } catch (err) {
+        toast(`Erro ao remover lâmpada: ${err.message}`, "error");
+      } finally {
+        btnConfirmDel.disabled = false;
       }
     };
   }

@@ -248,7 +248,104 @@ def run_phase3_tests() -> None:
                         break
                 assert "pong" in events_seen
 
-    print("[OK] Todos os testes da Fase 3 (ConfigManager, SceneEngine, Debounce, REST e WebSockets) passaram!")
+    run_lamp_crud_tests()
+    print("[OK] Todos os testes da Fase 3 (ConfigManager, SceneEngine, Debounce, Lamp CRUD, REST e WebSockets) passaram!")
+
+
+def run_lamp_crud_tests() -> None:
+    import json
+    from unittest.mock import patch
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        root_devices = tmp_path / "devices.json"
+        cfg_mgr = ConfigManager(
+            devices_file=tmp_path / "config" / "devices.json",
+            root_devices_file=root_devices,
+            scenes_file=tmp_path / "scenes.json",
+            env_file=tmp_path / ".env",
+        )
+        mock_lamp = MockProvider("smart_lamp", "Lâmpadas Smart")
+        hub = SetupHubManager(config_manager=cfg_mgr, providers={"smart_lamp": mock_lamp})
+        app = create_app(hub=hub, auto_connect=False)
+
+        with TestClient(app) as client:
+            # 1) POST /api/lamps — cria lâmpada direto no devices.json
+            r_add = client.post(
+                "/api/lamps",
+                json={
+                    "name": "Quarto Principal",
+                    "device_id": "eb_test_001",
+                    "local_key": "0123456789abcdef",
+                    "ip_address": "192.168.1.40",
+                    "version": 3.4,
+                    "bulb_type": "B",
+                },
+            )
+            assert r_add.status_code == 200
+            assert "local_key" not in r_add.json()["lamp"]
+            assert root_devices.exists()
+            raw_root = json.loads(root_devices.read_text(encoding="utf-8"))
+            assert isinstance(raw_root, list) and len(raw_root) == 1
+            assert raw_root[0]["id"] == "eb_test_001" and raw_root[0]["key"] == "0123456789abcdef"
+
+            # 2) GET /api/lamps — lista sem expor local_key
+            r_list = client.get("/api/lamps")
+            assert r_list.status_code == 200
+            assert r_list.json()["count"] == 1
+            assert "local_key" not in r_list.json()["lamps"][0]
+
+            # 3) PUT /api/lamps/{id} — edita IP e nome mantendo local_key existente quando vazia
+            r_upd = client.put(
+                "/api/lamps/eb_test_001",
+                json={
+                    "name": "Quarto Atualizado",
+                    "device_id": "eb_test_001",
+                    "local_key": "",
+                    "ip_address": "192.168.1.55",
+                    "version": 3.5,
+                    "bulb_type": "B",
+                },
+            )
+            assert r_upd.status_code == 200
+            raw_after = json.loads(root_devices.read_text(encoding="utf-8"))
+            assert raw_after[0]["name"] == "Quarto Atualizado"
+            assert raw_after[0]["ip"] == "192.168.1.55"
+            assert raw_after[0]["key"] == "0123456789abcdef"
+
+            # 4) POST /api/lamps/test — usa local_key salva quando omitida no payload
+            with patch("api.server.test_lamp_connection") as mock_test:
+                mock_test.return_value = {"ok": True, "latency_ms": 28, "ip_address": "192.168.1.55", "dps": {"20": True}, "error": None}
+                r_test = client.post("/api/lamps/test", json={"device_id": "eb_test_001"})
+                assert r_test.status_code == 200 and r_test.json()["ok"] is True
+                assert mock_test.call_args.kwargs["local_key"] == "0123456789abcdef"
+                assert mock_test.call_args.kwargs["ip_address"] == "192.168.1.55"
+
+            # 5) POST /api/lamps/scan — associa por device_id, detecta IP alterado e aplica com apply_ips=true
+            fake_scan = [
+                {"ip_address": "192.168.1.88", "device_id": "eb_test_001", "version": "3.5", "mac": "aa:bb:cc:dd:ee:ff"},
+                {"ip_address": "192.168.1.99", "device_id": "eb_new_002", "version": "3.3", "mac": "11:22:33:44:55:66"},
+            ]
+            with patch("api.server.scan_lan_devices", return_value=fake_scan):
+                r_scan = client.post("/api/lamps/scan")
+                assert r_scan.status_code == 200
+                body = r_scan.json()
+                assert body["count"] == 2
+                matched = next(d for d in body["devices"] if d["device_id"] == "eb_test_001")
+                assert matched["matched_lamp_id"] == "eb_test_001"
+                assert matched["ip_changed"] is True
+
+                r_scan_apply = client.post("/api/lamps/scan?apply_ips=true")
+                assert r_scan_apply.status_code == 200
+                assert len(r_scan_apply.json()["applied"]) == 1
+                raw_applied = json.loads(root_devices.read_text(encoding="utf-8"))
+                assert raw_applied[0]["ip"] == "192.168.1.88"
+
+            # 6) DELETE /api/lamps/{id} — remove do devices.json
+            r_del = client.delete("/api/lamps/eb_test_001")
+            assert r_del.status_code == 200 and r_del.json()["deleted"] is True
+            assert json.loads(root_devices.read_text(encoding="utf-8")) == []
+            assert client.delete("/api/lamps/eb_test_001").status_code == 404
 
 
 if __name__ == "__main__":

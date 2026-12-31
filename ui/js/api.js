@@ -171,16 +171,33 @@ export class HubClient {
     return this._json("GET", "/api/system/running-processes");
   }
 
+  async listLamps() {
+    return this._json("GET", "/api/lamps");
+  }
+
   async reloadLamps() {
     return this._json("POST", "/api/lamps/reload");
   }
 
-  async scanLamps() {
-    return this._json("POST", "/api/lamps/scan");
+  async scanLamps(applyIps = false) {
+    const qs = applyIps ? "?apply_ips=true" : "";
+    return this._json("POST", `/api/lamps/scan${qs}`);
   }
 
   async saveLamp(lampPayload) {
     return this._json("POST", "/api/lamps", lampPayload);
+  }
+
+  async updateLamp(deviceId, lampPayload) {
+    return this._json("PUT", `/api/lamps/${encodeURIComponent(deviceId)}`, lampPayload);
+  }
+
+  async deleteLamp(deviceId) {
+    return this._json("DELETE", `/api/lamps/${encodeURIComponent(deviceId)}`);
+  }
+
+  async testLamp(payload) {
+    return this._json("POST", "/api/lamps/test", payload);
   }
 
   async getAutostart() {

@@ -11,8 +11,10 @@ from typing import Any
 from core.paths import get_app_dir, get_resource_dir
 from providers.smart_lamp import (
     SmartLampConfig,
+    delete_lamp_from_files,
     load_lamp_configs,
     save_lamp_config,
+    save_lamp_to_root_devices,
 )
 
 APP_DIR = get_app_dir()
@@ -212,30 +214,139 @@ class ConfigManager:
             cfg.pop("smart_lamp", None)
             return cfg
 
+    def list_smart_lamps(self, *, include_secret: bool = False) -> list[dict[str, Any]]:
+        with self._lock:
+            lamps = load_lamp_configs(
+                root_devices_file=self.root_devices_file,
+                config_devices_file=self.devices_file,
+                env_file=self.env_file,
+            )
+            return [lamp.to_dict(include_secret=include_secret) for lamp in lamps]
+
+    def get_smart_lamp(self, device_id: str) -> SmartLampConfig | None:
+        target = device_id.strip()
+        if not target:
+            return None
+        with self._lock:
+            lamps = load_lamp_configs(
+                root_devices_file=self.root_devices_file,
+                config_devices_file=self.devices_file,
+                env_file=self.env_file,
+            )
+            return next((lamp for lamp in lamps if lamp.device_id == target), None)
+
     def upsert_smart_lamp(
         self,
         *,
         name: str,
         device_id: str,
-        local_key: str,
+        local_key: str = "",
         ip_address: str = "",
         version: float = 3.3,
         bulb_type: str = "B",
         mac: str = "",
+        original_device_id: str | None = None,
     ) -> SmartLampConfig:
         with self._lock:
+            clean_id = device_id.strip()
+            if not clean_id:
+                raise ValueError("Device ID da lâmpada é obrigatório.")
+
+            existing = self.get_smart_lamp(original_device_id or clean_id) or self.get_smart_lamp(clean_id)
+            clean_key = local_key.strip() or (existing.local_key if existing is not None else "")
+            if not clean_key:
+                raise ValueError("Local Key é obrigatória para cadastrar uma nova lâmpada.")
+
+            clean_mac = mac.strip().lower() or (existing.mac if existing is not None else "")
+            clean_type = (bulb_type or (existing.bulb_type if existing is not None else "B")).strip().upper()
+            if clean_type not in ("A", "B", "C"):
+                clean_type = "B"
+
             lamp_cfg = SmartLampConfig(
-                name=name.strip() or f"Lâmpada {device_id[-4:]}",
-                device_id=device_id.strip(),
-                local_key=local_key.strip(),
+                name=name.strip() or (existing.name if existing is not None else f"Lâmpada {clean_id[-4:]}"),
+                device_id=clean_id,
+                local_key=clean_key,
                 ip_address=ip_address.strip(),
                 version=float(version),
-                bulb_type=bulb_type.upper(),
-                mac=mac.strip().lower(),
-                source="config/devices.json",
+                bulb_type=clean_type,
+                mac=clean_mac,
+                category=existing.category if existing is not None else "dj",
+                source=self.root_devices_file.name,
             )
-            save_lamp_config(lamp_cfg, devices_file=self.devices_file)
+            # Persiste diretamente no devices.json (raiz) e limpa eventual duplicata antiga em config/devices.json
+            save_lamp_to_root_devices(
+                lamp_cfg,
+                root_devices_file=self.root_devices_file,
+                original_device_id=original_device_id,
+            )
+            if self.devices_file.exists():
+                for old_id in {cid for cid in (original_device_id, clean_id) if cid}:
+                    delete_lamp_from_files(
+                        old_id,
+                        root_devices_file=None,
+                        config_devices_file=self.devices_file,
+                    )
             return lamp_cfg
+
+    def delete_smart_lamp(self, device_id: str) -> bool:
+        with self._lock:
+            return delete_lamp_from_files(
+                device_id,
+                root_devices_file=self.root_devices_file,
+                config_devices_file=self.devices_file,
+            )
+
+    def apply_scanned_lamp_ips(self, discovered_devices: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Associa IPs descobertos via UDP pelo device_id/mac e salva atualizações no devices.json."""
+        with self._lock:
+            by_id = {
+                str(d.get("device_id") or "").strip(): d
+                for d in discovered_devices
+                if str(d.get("device_id") or "").strip()
+            }
+            by_mac = {
+                str(d.get("mac") or "").strip().lower(): d
+                for d in discovered_devices
+                if str(d.get("mac") or "").strip()
+            }
+            existing_lamps = load_lamp_configs(
+                root_devices_file=self.root_devices_file,
+                config_devices_file=self.devices_file,
+                env_file=self.env_file,
+            )
+            updated: list[dict[str, Any]] = []
+            for lamp in existing_lamps:
+                match = by_id.get(lamp.device_id) or (by_mac.get(lamp.mac) if lamp.mac else None)
+                if not match:
+                    continue
+                new_ip = str(match.get("ip_address") or "").strip()
+                if not new_ip:
+                    continue
+                try:
+                    new_ver = float(match.get("version") or lamp.version)
+                except (TypeError, ValueError):
+                    new_ver = lamp.version
+                if new_ip != lamp.ip_address or abs(new_ver - lamp.version) > 0.01:
+                    old_ip = lamp.ip_address
+                    self.upsert_smart_lamp(
+                        name=lamp.name,
+                        device_id=lamp.device_id,
+                        local_key=lamp.local_key,
+                        ip_address=new_ip,
+                        version=new_ver,
+                        bulb_type=lamp.bulb_type,
+                        mac=str(match.get("mac") or lamp.mac),
+                    )
+                    updated.append(
+                        {
+                            "device_id": lamp.device_id,
+                            "name": lamp.name,
+                            "old_ip": old_ip,
+                            "ip_address": new_ip,
+                            "version": str(new_ver),
+                        }
+                    )
+            return updated
 
     # ---------------- Cenas (`scenes_config.json`) ----------------
 
