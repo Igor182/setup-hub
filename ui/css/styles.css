@@ -1,5 +1,6 @@
 /* Setup Hub — Geist Dark Design System (inspirado no arthur-ba1/periph) */
 :root {
+  color-scheme: dark;
   --radius: 10px;
   --radius-sm: 6px;
   --radius-lg: 14px;
@@ -569,12 +570,33 @@ select, input[type="text"], input[type="number"], input[type="password"] {
   padding: 0 11px;
   border-radius: 7px;
   border: 1px solid var(--border);
-  background: #141416;
+  background-color: #141416;
   color: var(--fg);
   font-family: inherit;
   font-size: 13px;
   outline: none;
   transition: border-color 150ms ease;
+}
+
+select {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 30px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+}
+
+select option {
+  background-color: #141416;
+  color: #ededed;
+}
+
+select:disabled,
+input:disabled {
+  opacity: 0.5;
+  background-color: #141416;
+  color: var(--muted-fg);
 }
 
 select:focus, input[type="text"]:focus, input[type="number"]:focus, input[type="password"]:focus {
