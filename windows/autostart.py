@@ -50,7 +50,8 @@ def build_autostart_command(*, start_in_tray: bool = True, prefer_exe: bool = Tr
         main_script = ROOT_DIR / "main.py"
         return f'"{exe_path}" "{main_script}"{flag}'
 
-    exe_path = Path(sys.executable).resolve()
+    # Não usar .resolve() em sys.executable para preservar o symlink do .venv/bin/python
+    exe_path = Path(os.path.abspath(sys.executable))
     main_script = (ROOT_DIR / "main.py").resolve()
     return f"{exe_path} {main_script}{flag}"
 
