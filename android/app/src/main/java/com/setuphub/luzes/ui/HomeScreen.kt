@@ -19,11 +19,16 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Palette
@@ -37,12 +42,15 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material.icons.rounded.Work
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -50,7 +58,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,6 +76,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.setuphub.luzes.data.LampAction
 import com.setuphub.luzes.data.LampUiModel
 import com.setuphub.luzes.data.LightingScene
 import com.setuphub.luzes.data.NativeDynamicScene
@@ -81,6 +96,24 @@ private val COLOR_SWATCHES = listOf(
     "#ff2d95",
 )
 
+private val SCENE_ACCENTS = listOf(
+    "#3291ff",
+    "#f59e0b",
+    "#34d399",
+    "#a855f7",
+    "#ef4444",
+    "#ec4899",
+)
+
+private val SCENE_ICONS = listOf(
+    "sparkles" to "RGB",
+    "briefcase" to "Foco",
+    "moon" to "Noite",
+    "movie" to "Filme",
+    "gamepad" to "Jogo",
+    "sun" to "Dia",
+)
+
 @Composable
 fun HomeScreen(
     uiState: MainUiState,
@@ -89,6 +122,8 @@ fun HomeScreen(
     onScanUdp: () -> Unit,
     onTurnOffAll: () -> Unit,
     onApplyScene: (LightingScene) -> Unit,
+    onSaveScene: (LightingScene, String?) -> Unit,
+    onDeleteScene: (String) -> Unit,
     onToggleLamp: (String, Boolean) -> Unit,
     onSetWhite: (String, Int, Int, Long) -> Unit,
     onSetColor: (String, String, Int?, Long) -> Unit,
@@ -98,6 +133,10 @@ fun HomeScreen(
 ) {
     val onlineCount = uiState.lamps.count { it.state.online == true }
     val totalCount = uiState.lamps.size
+    var editingScene by remember { mutableStateOf<LightingScene?>(null) }
+    var editingOriginalSceneId by remember { mutableStateOf<String?>(null) }
+    var showSceneDialog by remember { mutableStateOf(false) }
+    var pendingDeleteScene by remember { mutableStateOf<LightingScene?>(null) }
 
     Scaffold(
         containerColor = SetupHubColors.Background,
@@ -174,20 +213,64 @@ fun HomeScreen(
 
             // Seção Cenas Rápidas
             item(key = "scenes_header") {
-                SectionLabel("CENAS RÁPIDAS")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    SectionLabel("CENAS RÁPIDAS")
+                    TextButton(
+                        onClick = {
+                            editingScene = LightingScene(
+                                id = "",
+                                name = "",
+                                description = "",
+                                icon = "sparkles",
+                                accentHex = "#3291ff",
+                                action = LampAction(
+                                    power = true,
+                                    mode = "white",
+                                    brightness = 750,
+                                    colourTemp = 500,
+                                ),
+                            )
+                            editingOriginalSceneId = null
+                            showSceneDialog = true
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            tint = SetupHubColors.AccentBlue,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Nova Cena",
+                            color = SetupHubColors.AccentBlue,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
             }
 
             item(key = "scenes_grid") {
                 val visibleScenes = uiState.scenes.filterNot { it.isMasterOff }
                 if (visibleScenes.isEmpty()) {
                     EmptyCard(
-                        text = "Nenhuma cena cadastrada. Importe scenes_config.json em Configurações.",
+                        text = "Nenhuma cena cadastrada. Toque em '+ Nova Cena' ou importe scenes_config.json em Configurações.",
                     )
                 } else {
                     ScenesGrid(
                         scenes = visibleScenes,
                         activeSceneId = uiState.activeSceneId,
                         onSelect = onApplyScene,
+                        onEdit = { scene ->
+                            editingScene = scene
+                            editingOriginalSceneId = scene.id
+                            showSceneDialog = true
+                        },
                     )
                 }
             }
@@ -239,6 +322,52 @@ fun HomeScreen(
                 Spacer(modifier = Modifier.height(20.dp))
             }
         }
+    }
+
+    if (showSceneDialog && editingScene != null) {
+        SceneEditorDialog(
+            initial = editingScene!!,
+            isNew = editingOriginalSceneId == null,
+            onDismiss = { showSceneDialog = false },
+            onSave = { updated ->
+                onSaveScene(updated, editingOriginalSceneId)
+                showSceneDialog = false
+            },
+            onRequestDelete = {
+                showSceneDialog = false
+                pendingDeleteScene = editingScene
+            },
+        )
+    }
+
+    if (pendingDeleteScene != null) {
+        val target = pendingDeleteScene!!
+        AlertDialog(
+            onDismissRequest = { pendingDeleteScene = null },
+            containerColor = SetupHubColors.Card,
+            title = { Text("Excluir cena?", color = SetupHubColors.TextPrimary) },
+            text = {
+                Text(
+                    "Deseja excluir a cena '${target.name}'?",
+                    color = SetupHubColors.TextSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteScene(target.id)
+                        pendingDeleteScene = null
+                    },
+                ) {
+                    Text("Excluir", color = SetupHubColors.DangerRed)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteScene = null }) {
+                    Text("Cancelar", color = SetupHubColors.TextSecondary)
+                }
+            },
+        )
     }
 }
 
@@ -418,6 +547,7 @@ private fun ScenesGrid(
     scenes: List<LightingScene>,
     activeSceneId: String?,
     onSelect: (LightingScene) -> Unit,
+    onEdit: (LightingScene) -> Unit,
 ) {
     val rows = scenes.chunked(2)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -431,6 +561,7 @@ private fun ScenesGrid(
                         scene = scene,
                         isActive = activeSceneId == scene.id,
                         onClick = { onSelect(scene) },
+                        onEdit = { onEdit(scene) },
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -447,6 +578,7 @@ private fun SceneCard(
     scene: LightingScene,
     isActive: Boolean,
     onClick: () -> Unit,
+    onEdit: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val accent = parseAccentColor(scene.accentHex)
@@ -463,20 +595,41 @@ private fun SceneCard(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(SetupHubColors.Muted)
-                    .border(1.dp, SetupHubColors.Border, RoundedCornerShape(9.dp)),
-                contentAlignment = Alignment.Center,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Icon(
-                    imageVector = sceneIconFor(scene.icon),
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(18.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(SetupHubColors.Muted)
+                        .border(1.dp, SetupHubColors.Border, RoundedCornerShape(9.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = sceneIconFor(scene.icon),
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(SetupHubColors.Muted.copy(alpha = 0.7f))
+                        .clickable(onClick = onEdit),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = "Editar cena ${scene.name}",
+                        tint = SetupHubColors.TextSecondary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
             }
             Text(
                 text = scene.name,
@@ -496,6 +649,336 @@ private fun SceneCard(
             }
         }
     }
+}
+
+@Composable
+private fun SceneEditorDialog(
+    initial: LightingScene,
+    isNew: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (LightingScene) -> Unit,
+    onRequestDelete: () -> Unit,
+) {
+    val initAct = initial.action
+    val initModeKey = when (initAct.mode?.lowercase()) {
+        "colour", "color", "rgb" -> "colour"
+        "scene", "slide" -> "scene"
+        else -> {
+            val t = initAct.colourTemp ?: 500
+            when {
+                t < 350 -> "white_warm"
+                t > 650 -> "white_cool"
+                else -> "white_neutral"
+            }
+        }
+    }
+
+    var name by remember { mutableStateOf(initial.name) }
+    var description by remember { mutableStateOf(initial.description) }
+    var iconKey by remember { mutableStateOf(initial.icon.ifBlank { "sparkles" }) }
+    var accentHex by remember { mutableStateOf(initial.accentHex.ifBlank { "#3291ff" }) }
+    var powerOn by remember { mutableStateOf(initAct.power != false) }
+    var modeKey by remember { mutableStateOf(initModeKey) }
+    var brightness by remember { mutableFloatStateOf((initAct.brightness ?: 750).coerceIn(10, 1000).toFloat()) }
+    var colorHex by remember { mutableStateOf(initAct.color ?: "#3291ff") }
+    var dynamicScene by remember { mutableStateOf(initAct.scene ?: "slide") }
+    var slideSpeed by remember { mutableFloatStateOf((initAct.speed ?: 75).coerceIn(10, 100).toFloat()) }
+
+    val textColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = SetupHubColors.AccentBlue,
+        unfocusedBorderColor = SetupHubColors.BorderStrong,
+        focusedTextColor = SetupHubColors.TextPrimary,
+        unfocusedTextColor = SetupHubColors.TextPrimary,
+        focusedLabelColor = SetupHubColors.AccentBlue,
+        unfocusedLabelColor = SetupHubColors.TextSecondary,
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SetupHubColors.Card,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = if (isNew) "Criar Nova Cena" else "Editar Cena",
+                    color = SetupHubColors.TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                )
+                if (!isNew) {
+                    IconButton(onClick = onRequestDelete, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Excluir cena",
+                            tint = SetupHubColors.DangerRed,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Nome da cena") },
+                    placeholder = { Text("Ex.: Leitura / Cinema") },
+                    singleLine = true,
+                    colors = textColors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Descrição (opcional)") },
+                    singleLine = true,
+                    colors = textColors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Text("Ícone", style = MaterialTheme.typography.bodySmall, color = SetupHubColors.TextSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    SCENE_ICONS.forEach { (key, _) ->
+                        val selected = iconKey == key
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (selected) parseAccentColor(accentHex).copy(alpha = 0.22f) else SetupHubColors.Muted)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (selected) parseAccentColor(accentHex) else SetupHubColors.Border,
+                                    shape = RoundedCornerShape(9.dp),
+                                )
+                                .clickable { iconKey = key },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = sceneIconFor(key),
+                                contentDescription = key,
+                                tint = if (selected) Color.White else SetupHubColors.TextSecondary,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                    }
+                }
+
+                Text("Cor de destaque", style = MaterialTheme.typography.bodySmall, color = SetupHubColors.TextSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    SCENE_ACCENTS.forEach { hex ->
+                        val selected = accentHex.equals(hex, ignoreCase = true)
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(parseAccentColor(hex))
+                                .border(
+                                    width = if (selected) 2.5.dp else 1.dp,
+                                    color = if (selected) Color.White else SetupHubColors.BorderStrong,
+                                    shape = CircleShape,
+                                )
+                                .clickable { accentHex = hex },
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Ligar lâmpadas",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = SetupHubColors.TextPrimary,
+                    )
+                    Switch(
+                        checked = powerOn,
+                        onCheckedChange = { powerOn = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = SetupHubColors.AccentBlue,
+                            uncheckedThumbColor = SetupHubColors.TextSecondary,
+                            uncheckedTrackColor = SetupHubColors.Muted,
+                        ),
+                    )
+                }
+
+                if (powerOn) {
+                    Text("Modo de iluminação", style = MaterialTheme.typography.bodySmall, color = SetupHubColors.TextSecondary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ModeChip("Quente", modeKey == "white_warm", SetupHubColors.AccentAmber, Modifier.weight(1f)) {
+                            modeKey = "white_warm"
+                        }
+                        ModeChip("Neutro", modeKey == "white_neutral", SetupHubColors.TextPrimary, Modifier.weight(1f)) {
+                            modeKey = "white_neutral"
+                        }
+                        ModeChip("Frio", modeKey == "white_cool", SetupHubColors.AccentBlue, Modifier.weight(1f)) {
+                            modeKey = "white_cool"
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ModeChip("Cor RGB", modeKey == "colour", SetupHubColors.AccentGreen, Modifier.weight(1f)) {
+                            modeKey = "colour"
+                        }
+                        ModeChip("Dinâmico", modeKey == "scene", SetupHubColors.AccentPurple, Modifier.weight(1f)) {
+                            modeKey = "scene"
+                        }
+                    }
+
+                    val briPct = ((brightness / 1000f) * 100f).roundToInt().coerceIn(1, 100)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Brilho", style = MaterialTheme.typography.bodySmall, color = SetupHubColors.TextSecondary)
+                        Text("$briPct%", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = SetupHubColors.TextPrimary)
+                    }
+                    Slider(
+                        value = brightness,
+                        onValueChange = { brightness = it },
+                        valueRange = 10f..1000f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = SetupHubColors.AccentBlue,
+                            inactiveTrackColor = SetupHubColors.Muted,
+                        ),
+                    )
+
+                    if (modeKey == "colour") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Cor RGB", style = MaterialTheme.typography.bodySmall, color = SetupHubColors.TextSecondary)
+                            Text(colorHex.uppercase(), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = SetupHubColors.TextPrimary)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            COLOR_SWATCHES.forEach { hex ->
+                                val selected = colorHex.equals(hex, ignoreCase = true)
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(parseAccentColor(hex))
+                                        .border(
+                                            width = if (selected) 2.5.dp else 1.dp,
+                                            color = if (selected) Color.White else SetupHubColors.BorderStrong,
+                                            shape = CircleShape,
+                                        )
+                                        .clickable { colorHex = hex },
+                                )
+                            }
+                        }
+                    }
+
+                    if (modeKey == "scene") {
+                        Text("Efeito dinâmico", style = MaterialTheme.typography.bodySmall, color = SetupHubColors.TextSecondary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            NativeDynamicScene.entries.forEach { dyn ->
+                                ModeChip(
+                                    label = when (dyn) {
+                                        NativeDynamicScene.SLIDE -> "Slide"
+                                        NativeDynamicScene.OCEAN -> "Oceano"
+                                        NativeDynamicScene.SUNSET -> "Pôr Sol"
+                                        NativeDynamicScene.NEON -> "Neon"
+                                    },
+                                    selected = dynamicScene == dyn.key,
+                                    accent = SetupHubColors.AccentPurple,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { dynamicScene = dyn.key },
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Velocidade", style = MaterialTheme.typography.bodySmall, color = SetupHubColors.TextSecondary)
+                            Text("${slideSpeed.roundToInt()}%", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = SetupHubColors.TextPrimary)
+                        }
+                        Slider(
+                            value = slideSpeed,
+                            onValueChange = { slideSpeed = it },
+                            valueRange = 10f..100f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = Color.White,
+                                activeTrackColor = SetupHubColors.AccentPurple,
+                                inactiveTrackColor = SetupHubColors.Muted,
+                            ),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val briInt = brightness.roundToInt().coerceIn(10, 1000)
+                    val builtAction = if (!powerOn) {
+                        LampAction(power = false)
+                    } else {
+                        when (modeKey) {
+                            "white_warm" -> LampAction(power = true, mode = "white", brightness = briInt, colourTemp = 100)
+                            "white_cool" -> LampAction(power = true, mode = "white", brightness = briInt, colourTemp = 900)
+                            "white_neutral" -> LampAction(power = true, mode = "white", brightness = briInt, colourTemp = 500)
+                            "colour" -> LampAction(power = true, mode = "colour", color = colorHex, brightness = briInt)
+                            else -> LampAction(
+                                power = true,
+                                mode = "scene",
+                                scene = dynamicScene,
+                                speed = slideSpeed.roundToInt().coerceIn(10, 100),
+                                brightness = briInt,
+                            )
+                        }
+                    }
+                    onSave(
+                        initial.copy(
+                            name = name.trim(),
+                            description = description.trim(),
+                            icon = iconKey,
+                            accentHex = accentHex,
+                            action = builtAction,
+                        ),
+                    )
+                },
+                enabled = name.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = SetupHubColors.AccentBlue),
+            ) {
+                Text(if (isNew) "Criar Cena" else "Salvar")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar", color = SetupHubColors.TextSecondary)
+            }
+        },
+    )
 }
 
 @Composable

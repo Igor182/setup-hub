@@ -547,6 +547,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showBanner("Cenas padrão restauradas.")
     }
 
+    fun upsertScene(scene: LightingScene, originalId: String? = null) {
+        val cleanName = scene.name.trim()
+        if (cleanName.isBlank()) {
+            showBanner("Informe um nome para a cena.", isError = true)
+            return
+        }
+        val list = _uiState.value.scenes.toMutableList()
+        val matchId = originalId?.takeIf { it.isNotBlank() } ?: scene.id.takeIf { it.isNotBlank() }
+        val existingIdx = if (matchId != null) list.indexOfFirst { it.id == matchId } else -1
+
+        val finalId = if (existingIdx >= 0) {
+            list[existingIdx].id
+        } else {
+            generateUniqueSceneId(cleanName, list.map { it.id }.toSet())
+        }
+
+        val cleanScene = scene.copy(
+            id = finalId,
+            name = cleanName,
+            description = scene.description.trim(),
+            icon = scene.icon.trim().ifBlank { "sparkles" },
+            accentHex = scene.accentHex.trim().ifBlank { "#3291ff" },
+            isMasterOff = false,
+        )
+
+        if (existingIdx >= 0) {
+            list[existingIdx] = cleanScene
+        } else {
+            list.add(cleanScene)
+        }
+        storage.saveScenes(list)
+        _uiState.update { it.copy(scenes = list) }
+        showBanner(
+            if (existingIdx >= 0) "Cena '${cleanScene.name}' atualizada!"
+            else "Cena '${cleanScene.name}' criada!",
+        )
+    }
+
+    fun deleteScene(sceneId: String) {
+        val list = _uiState.value.scenes.filterNot { it.id == sceneId }
+        storage.saveScenes(list)
+        _uiState.update {
+            it.copy(
+                scenes = list,
+                activeSceneId = if (it.activeSceneId == sceneId) null else it.activeSceneId,
+            )
+        }
+        showBanner("Cena removida.")
+    }
+
+    private fun generateUniqueSceneId(name: String, existingIds: Set<String>): String {
+        val normalized = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFD)
+            .replace(Regex("[\\p{InCombiningDiacriticalMarks}]"), "")
+            .lowercase()
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+            .ifBlank { "cena" }
+        if (normalized !in existingIds) return normalized
+        var idx = 2
+        while ("${normalized}_$idx" in existingIds) idx++
+        return "${normalized}_$idx"
+    }
+
     fun upsertLamp(config: LampConfig, previousDeviceId: String? = null) {
         val clean = config.copy(
             deviceId = config.deviceId.trim(),

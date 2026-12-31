@@ -114,8 +114,16 @@ export class HubClient {
     return this._json("POST", `/api/scenes/${sceneId}/apply`);
   }
 
+  async createScene(sceneObj) {
+    return this._json("POST", "/api/scenes", sceneObj);
+  }
+
   async updateScene(sceneId, sceneObj) {
     return this._json("PUT", `/api/scenes/${encodeURIComponent(sceneId)}`, sceneObj);
+  }
+
+  async deleteScene(sceneId) {
+    return this._json("DELETE", `/api/scenes/${encodeURIComponent(sceneId)}`);
   }
 
   async masterOff() {

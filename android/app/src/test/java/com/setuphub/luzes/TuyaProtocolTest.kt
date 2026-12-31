@@ -189,6 +189,17 @@ class TuyaProtocolTest {
         assertEquals("work_focus", scenes[0].id)
         assertEquals(800, scenes[0].action.brightness)
         assertFalse(scenes[0].action.ignored)
+
+        // Valida cena criada pelo usuário (RGB + brilho personalizado)
+        val (rgbDps, rgbState) = TuyaProtocol.buildDpsForAction(
+            action = LampAction(power = true, mode = "colour", color = "#00d4ff", brightness = 650),
+            bulbType = "B",
+            currentState = LampState(),
+        )
+        assertEquals(true, rgbDps["20"])
+        assertEquals("colour", rgbDps["21"])
+        assertTrue(rgbDps["24"] is String && (rgbDps["24"] as String).length == 12)
+        assertEquals(650, rgbState.brightness)
     }
 
     private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }

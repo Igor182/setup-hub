@@ -196,11 +196,27 @@ function sceneIconSvg(iconName) {
   const map = {
     briefcase: '<path d="M16 20V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/><rect width="20" height="14" x="2" y="6" rx="2"/>',
     moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+    movie: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18M17 3v18M3 7.5h4M3 12h18M3 16.5h4M17 7.5h4M17 16.5h4"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',
     sparkles: '<path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z"/>',
     gamepad: '<line x1="6" x2="10" y1="11" y2="11"/><line x1="8" x2="8" y1="9" y2="13"/><path d="M17.32 5H6.68a4 4 0 0 0-3.98 3.6C2.6 9.4 2 14.5 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.4-1.4A2 2 0 0 1 9.8 16h4.4a2 2 0 0 1 1.4.6L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.5-.6-6.6-.7-7.4A4 4 0 0 0 17.32 5z"/>',
     power: '<path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/>',
   };
   return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${map[iconName] || map.sparkles}</svg>`;
+}
+
+function slugifySceneId(name, existingIds = []) {
+  const base = String(name || "cena")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "") || "cena";
+  const used = new Set(existingIds);
+  if (!used.has(base)) return base;
+  let n = 2;
+  while (used.has(`${base}_${n}`)) n += 1;
+  return `${base}_${n}`;
 }
 
 function computeTriggerZones(effect) {
@@ -303,6 +319,9 @@ function renderScenesView() {
         <div>
           <h1 class="page-title">Cenas Rápidas</h1>
           <p class="page-desc">${isLinux ? "Aplique iluminação e recursos disponíveis no laptop com 1 clique." : "Aplique iluminação, teclado e perfil de gatilhos do DualSense simultaneamente com 1 clique."}</p>
+        </div>
+        <div>
+          <button type="button" class="btn btn-sm btn-brand" id="btn-create-scene">+ Nova Cena</button>
         </div>
       </div>
 
@@ -411,7 +430,23 @@ function getRegisteredLampsForModal() {
 
 function renderSceneEditorModal() {
   if (!state.editingSceneId) return "";
-  const scene = (state.snapshot.scenes || []).find((s) => s.id === state.editingSceneId);
+  const isNewScene = state.editingSceneId === "__new__";
+  const scene = isNewScene
+    ? {
+        id: "",
+        name: "",
+        description: "",
+        icon: "sparkles",
+        accent: "#3291ff",
+        is_master_off: false,
+        actions: {
+          smart_lamp: { enabled: true, power: true, mode: "white", brightness: 750, colour_temp: 500 },
+          tdagger_bora: { enabled: isProviderVisible("tdagger_bora"), power: true, mode: "normalmente_ligado", color: "#3291ff", colorful: false, brightness: 80 },
+          rgb_universal: { enabled: isProviderVisible("rgb_universal"), power: true, mode: "Full Lighted", color: "#3291ff", brightness: 80 },
+          dualsense: { enabled: isProviderVisible("dualsense"), preset: "off", lightbar: "#3291ff", player_led: true, mic_led: "off" },
+        },
+      }
+    : (state.snapshot.scenes || []).find((s) => s.id === state.editingSceneId);
   if (!scene) return "";
 
   const actions = scene.actions || {};
@@ -464,11 +499,11 @@ function renderSceneEditorModal() {
     : BORA_FALLBACK_MODES;
 
   return `
-    <div id="scene-editor-backdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Editar Cena">
+    <div id="scene-editor-backdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="${isNewScene ? "Nova Cena" : "Editar Cena"}">
       <form id="form-scene-editor" class="modal-dialog">
         <div class="modal-header">
           <div>
-            <div class="card-title">Editar Cena: ${esc(scene.name)}</div>
+            <div class="card-title">${isNewScene ? "Criar Nova Cena" : `Editar Cena: ${esc(scene.name)}`}</div>
             <div class="card-subtitle">Salvo em <span class="mono">scenes_config.json</span> · Desmarque <strong>Incluir na cena</strong> para manter o dispositivo como está.</div>
           </div>
           <button type="button" id="btn-close-scene-modal" class="btn btn-sm">Fechar</button>
@@ -478,11 +513,28 @@ function renderSceneEditorModal() {
           <div class="grid-2">
             <div class="field">
               <label class="field-label">Nome da Cena</label>
-              <input id="ed-scene-name" type="text" value="${esc(scene.name)}" required />
+              <input id="ed-scene-name" type="text" value="${esc(scene.name)}" placeholder="Ex.: Leitura / Cinema" required />
             </div>
             <div class="field">
               <label class="field-label">Descrição</label>
-              <input id="ed-scene-desc" type="text" value="${esc(scene.description || "")}" />
+              <input id="ed-scene-desc" type="text" value="${esc(scene.description || "")}" placeholder="Resumo opcional da cena" />
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label class="field-label">Ícone</label>
+              <select id="ed-scene-icon">
+                <option value="sparkles" ${(scene.icon || "sparkles") === "sparkles" ? "selected" : ""}>Brilho / RGB</option>
+                <option value="briefcase" ${scene.icon === "briefcase" ? "selected" : ""}>Trabalho / Foco</option>
+                <option value="moon" ${scene.icon === "moon" ? "selected" : ""}>Noturno / Conforto</option>
+                <option value="movie" ${scene.icon === "movie" ? "selected" : ""}>Filme / Relax</option>
+                <option value="gamepad" ${scene.icon === "gamepad" ? "selected" : ""}>Jogo</option>
+                <option value="sun" ${scene.icon === "sun" ? "selected" : ""}>Dia / Claro</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="field-label">Cor de Destaque</label>
+              <div class="color-input-wrap" style="width:100%"><input id="ed-scene-accent" type="color" value="${esc(scene.accent || "#3291ff")}" /></div>
             </div>
           </div>
 
@@ -683,9 +735,14 @@ function renderSceneEditorModal() {
           </div>
         </div>
 
-        <div class="modal-footer">
-          <button type="button" id="btn-cancel-scene-modal" class="btn">Cancelar</button>
-          <button type="submit" class="btn btn-brand">Salvar Alterações</button>
+        <div class="modal-footer" style="justify-content:space-between">
+          <div>
+            ${!isNewScene && !scene.is_master_off ? `<button type="button" id="btn-delete-scene-modal" class="btn btn-danger">Excluir Cena</button>` : ""}
+          </div>
+          <div style="display:flex;gap:10px">
+            <button type="button" id="btn-cancel-scene-modal" class="btn">Cancelar</button>
+            <button type="submit" class="btn btn-brand">${isNewScene ? "Criar Cena" : "Salvar Alterações"}</button>
+          </div>
         </div>
       </form>
     </div>
@@ -2100,6 +2157,13 @@ function bindViewEvents() {
       }
     };
   });
+  const createSceneBtn = $("#btn-create-scene");
+  if (createSceneBtn) {
+    createSceneBtn.onclick = () => {
+      state.editingSceneId = "__new__";
+      renderMain();
+    };
+  }
   $$("[data-edit-scene]").forEach((btn) => {
     btn.onclick = (ev) => {
       ev.stopPropagation();
@@ -2119,6 +2183,29 @@ function bindViewEvents() {
   if (backdrop) {
     backdrop.onclick = (ev) => {
       if (ev.target === backdrop) closeModal();
+    };
+  }
+  const deleteSceneBtn = $("#btn-delete-scene-modal");
+  if (deleteSceneBtn) {
+    deleteSceneBtn.onclick = async () => {
+      if (deleteSceneBtn.dataset.armed !== "1") {
+        deleteSceneBtn.dataset.armed = "1";
+        deleteSceneBtn.textContent = "Confirmar exclusão?";
+        return;
+      }
+      const targetId = state.editingSceneId;
+      if (!targetId || targetId === "__new__") return;
+      deleteSceneBtn.disabled = true;
+      try {
+        await client.deleteScene(targetId);
+        state.editingSceneId = null;
+        state.snapshot = await client.fetchState(false);
+        renderMain();
+        toast("Cena excluída de scenes_config.json!", "success");
+      } catch (err) {
+        toast(`Erro ao excluir cena: ${err.message}`, "error");
+        deleteSceneBtn.disabled = false;
+      }
     };
   }
   const formSceneEd = $("#form-scene-editor");
@@ -2169,14 +2256,21 @@ function bindViewEvents() {
 
     formSceneEd.onsubmit = async (ev) => {
       ev.preventDefault();
-      const orig = (state.snapshot.scenes || []).find((s) => s.id === state.editingSceneId);
-      if (!orig) return;
+      const isNewScene = state.editingSceneId === "__new__";
+      const allScenes = state.snapshot.scenes || [];
+      const orig = isNewScene ? null : allScenes.find((s) => s.id === state.editingSceneId);
+      if (!isNewScene && !orig) return;
+
+      const sceneName = $("#ed-scene-name").value.trim() || orig?.name || "Nova Cena";
+      const sceneId = isNewScene
+        ? slugifySceneId(sceneName, allScenes.map((s) => s.id))
+        : orig.id;
 
       const lampsBlockEnabled = $("#ed-lamps-enabled")?.checked !== false;
       const lampCards = $$("[data-ed-lamp-card]", formSceneEd);
       let smartLampAction;
       if (lampCards.length) {
-        const existingPerLamp = orig.actions?.smart_lamp?.lamps && typeof orig.actions.smart_lamp.lamps === "object"
+        const existingPerLamp = orig?.actions?.smart_lamp?.lamps && typeof orig.actions.smart_lamp.lamps === "object"
           ? { ...orig.actions.smart_lamp.lamps }
           : {};
         for (const card of lampCards) {
@@ -2208,9 +2302,13 @@ function bindViewEvents() {
       const dsEnabled = $("#ed-ds-enabled")?.checked !== false;
 
       const updatedScene = {
-        ...orig,
-        name: $("#ed-scene-name").value.trim() || orig.name,
+        ...(orig || {}),
+        id: sceneId,
+        name: sceneName,
         description: $("#ed-scene-desc").value.trim(),
+        icon: $("#ed-scene-icon")?.value || orig?.icon || "sparkles",
+        accent: $("#ed-scene-accent")?.value || orig?.accent || "#3291ff",
+        is_master_off: Boolean(orig?.is_master_off),
         actions: {
           smart_lamp: smartLampAction,
           tdagger_bora: {
@@ -2240,11 +2338,20 @@ function bindViewEvents() {
       };
 
       try {
-        await client.updateScene(orig.id, updatedScene);
+        if (isNewScene) {
+          await client.createScene(updatedScene);
+        } else {
+          await client.updateScene(orig.id, updatedScene);
+        }
         state.editingSceneId = null;
         state.snapshot = await client.fetchState(false);
         renderMain();
-        toast(`Cena "${updatedScene.name}" salva em scenes_config.json!`, "success");
+        toast(
+          isNewScene
+            ? `Cena "${updatedScene.name}" criada em scenes_config.json!`
+            : `Cena "${updatedScene.name}" salva em scenes_config.json!`,
+          "success",
+        );
       } catch (err) {
         toast(`Erro ao salvar cena: ${err.message}`, "error");
       }

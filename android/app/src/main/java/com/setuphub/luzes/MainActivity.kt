@@ -56,6 +56,8 @@ class MainActivity : ComponentActivity() {
                         onScanUdp = vm::scanUdpAndRefreshIps,
                         onTurnOffAll = vm::turnOffAll,
                         onApplyScene = vm::applyScene,
+                        onSaveScene = vm::upsertScene,
+                        onDeleteScene = vm::deleteScene,
                         onToggleLamp = vm::toggleLampPower,
                         onSetWhite = vm::setLampWhite,
                         onSetColor = vm::setLampColor,
