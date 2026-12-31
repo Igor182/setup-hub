@@ -208,6 +208,26 @@ export class HubClient {
     return this._json("POST", "/api/system/autostart", { enabled, start_in_tray: true });
   }
 
+  async getPlatformProfile() {
+    return this._json("GET", "/api/system/platform");
+  }
+
+  async setPlatformProfile(mode) {
+    return this._json("PUT", "/api/system/platform", { mode });
+  }
+
+  async getUpdateStatus() {
+    return this._json("GET", "/api/update/status");
+  }
+
+  async checkForUpdates() {
+    return this._json("GET", "/api/update/check");
+  }
+
+  async applyUpdate() {
+    return this._json("POST", "/api/update/apply");
+  }
+
   async updateConfig(updates) {
     return this._json("PUT", "/api/config", { updates });
   }

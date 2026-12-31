@@ -9,12 +9,14 @@ Usa a API Win32 (`EnumDisplayMonitors`, `GetMonitorInfoW`, `GetWindowPlacement`)
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 from dataclasses import dataclass
 import json
 from pathlib import Path
 import sys
 from typing import Any
+
+if sys.platform == "win32":
+    from ctypes import wintypes
 
 from core.paths import get_app_dir
 

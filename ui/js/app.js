@@ -26,14 +26,41 @@ const state = {
   lampDeleteConfirmId: null,
   lampTestResults: {},
   testingLampIds: {},
+  updateCheck: null,
+  updateChecking: false,
+  updateApplying: false,
+  updateApplyResult: null,
   snapshot: {
     providers: {},
     scenes: [],
     active_scene_id: null,
     game_profiles: { auto_mode: false, active_game: null, profiles: [] },
     config: {},
+    platform: null,
+    version: null,
   },
 };
+
+function getPlatformInfo() {
+  return state.snapshot.platform || {
+    mode: "auto",
+    detected: "windows",
+    active: "windows",
+    os_label: "Windows",
+    badge: "Windows",
+    profile_label: "Windows (Completo)",
+    is_frozen: false,
+    visible_tabs: TABS,
+    visible_providers: ["smart_lamp", "tdagger_bora", "dualsense", "rgb_universal", "mvave_chocolate"],
+    hidden_providers: [],
+  };
+}
+
+function isProviderVisible(providerId) {
+  const plat = getPlatformInfo();
+  const list = Array.isArray(plat.visible_providers) ? plat.visible_providers : [];
+  return list.includes(providerId);
+}
 
 /* ---------- Utilitários ---------- */
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -199,24 +226,42 @@ function computeTriggerZones(effect) {
 
 /* ---------- Sidebar & Header Sync ---------- */
 function updateChrome() {
-  const idx = Math.max(0, TABS.indexOf(state.tab));
+  const plat = getPlatformInfo();
+  const visibleTabs = Array.isArray(plat.visible_tabs) && plat.visible_tabs.length ? plat.visible_tabs : TABS;
+  if (!visibleTabs.includes(state.tab)) {
+    state.tab = visibleTabs.includes("scenes") ? "scenes" : visibleTabs[0];
+  }
+
+  const badgeEl = $("#brand-platform-badge");
+  if (badgeEl) badgeEl.textContent = plat.badge || "Windows";
+
+  $$(".nav-item").forEach((btn) => {
+    const tabId = btn.dataset.tab;
+    const visible = visibleTabs.includes(tabId);
+    btn.style.display = visible ? "" : "none";
+    btn.classList.toggle("active", visible && tabId === state.tab);
+  });
+
+  const idx = Math.max(0, visibleTabs.indexOf(state.tab));
   const indicator = $("#nav-indicator");
   if (indicator) indicator.style.transform = `translateY(${idx * 39}px)`;
-  $$(".nav-item").forEach((btn) => btn.classList.toggle("active", btn.dataset.tab === state.tab));
 
   const providers = state.snapshot.providers || {};
+  const visibleProviders = Array.isArray(plat.visible_providers)
+    ? plat.visible_providers
+    : ["smart_lamp", "tdagger_bora", "dualsense", "rgb_universal", "mvave_chocolate"];
   let online = 0;
   let total = 0;
   for (const pid of ["smart_lamp", "tdagger_bora", "dualsense", "rgb_universal", "mvave_chocolate"]) {
     const p = providers[pid];
     const dot = $(`#dot-${pid}`);
-    if (p) {
+    if (p && dot) dot.className = `dot ${p.connected ? "online" : ""}`;
+    if (p && visibleProviders.includes(pid)) {
       total += 1;
       if (p.connected) online += 1;
-      if (dot) dot.className = `dot ${p.connected ? "online" : ""}`;
     }
   }
-  $("#summary-online-count").textContent = `${online}/${total || 5} online`;
+  $("#summary-online-count").textContent = `${online}/${total || visibleProviders.length || 1} online`;
   const activeScene = (state.snapshot.scenes || []).find((s) => s.id === state.snapshot.active_scene_id);
   $("#summary-active-scene").textContent = activeScene ? `Cena ativa: ${activeScene.name}` : "Controle manual";
 }
@@ -226,8 +271,10 @@ function renderScenesView() {
   const scenes = (state.snapshot.scenes || []).filter((s) => !s.is_master_off);
   const providers = state.snapshot.providers || {};
   const activeId = state.snapshot.active_scene_id;
+  const plat = getPlatformInfo();
+  const isLinux = plat.active === "linux";
 
-  const deviceCards = [
+  const allDeviceCards = [
     { id: "smart_lamp", label: "Lâmpadas Smart", sub: `${providers.smart_lamp?.state?.connected_count ?? 0}/${providers.smart_lamp?.state?.lamp_count ?? 0} na LAN` },
     { id: "tdagger_bora", label: "T-Dagger Bora RGB", sub: providers.tdagger_bora?.connected ? "USB HID (MI_01)" : "Desconectado" },
     {
@@ -248,13 +295,14 @@ function renderScenesView() {
           : "Desconectado",
     },
   ];
+  const deviceCards = allDeviceCards.filter((d) => isProviderVisible(d.id));
 
   return `
     <div class="page-wrap">
       <div class="page-header">
         <div>
           <h1 class="page-title">Cenas Rápidas</h1>
-          <p class="page-desc">Aplique iluminação, teclado e perfil de gatilhos do DualSense simultaneamente com 1 clique.</p>
+          <p class="page-desc">${isLinux ? "Aplique iluminação e recursos disponíveis no laptop com 1 clique." : "Aplique iluminação, teclado e perfil de gatilhos do DualSense simultaneamente com 1 clique."}</p>
         </div>
       </div>
 
@@ -522,7 +570,7 @@ function renderSceneEditorModal() {
             </div>
           </div>
 
-          <div class="modal-section ${boraEnabled ? "" : "is-ignored"}" id="ed-section-bora">
+          <div class="modal-section ${boraEnabled ? "" : "is-ignored"}" id="ed-section-bora" style="${isProviderVisible("tdagger_bora") ? "" : "display:none"}">
             <div class="modal-section-head">
               <div style="display:inline-flex;align-items:center;gap:8px">
                 <span>T-Dagger Bora RGB</span>
@@ -552,7 +600,7 @@ function renderSceneEditorModal() {
             </div>
           </div>
 
-          <div class="modal-section ${rgbEnabled ? "" : "is-ignored"}" id="ed-section-rgb">
+          <div class="modal-section ${rgbEnabled ? "" : "is-ignored"}" id="ed-section-rgb" style="${isProviderVisible("rgb_universal") ? "" : "display:none"}">
             <div class="modal-section-head">
               <div style="display:inline-flex;align-items:center;gap:8px">
                 <span>Periféricos OpenRGB</span>
@@ -581,7 +629,7 @@ function renderSceneEditorModal() {
             </div>
           </div>
 
-          <div class="modal-section ${dsEnabled ? "" : "is-ignored"}" id="ed-section-ds">
+          <div class="modal-section ${dsEnabled ? "" : "is-ignored"}" id="ed-section-ds" style="${isProviderVisible("dualsense") ? "" : "display:none"}">
             <div class="modal-section-head">
               <div style="display:inline-flex;align-items:center;gap:8px">
                 <span>Sony DualSense</span>
@@ -1804,27 +1852,109 @@ function renderSettingsView() {
   const changedScans = state.scannedLamps.filter((d) => d.matched_lamp_id && d.ip_changed);
   const newScans = state.scannedLamps.filter((d) => !d.matched_lamp_id);
 
+  const plat = getPlatformInfo();
+  const ver = state.snapshot.version || {};
+  const upd = state.updateCheck;
+  const applyRes = state.updateApplyResult;
+  const currentCommit = (applyRes?.current_commit || upd?.current_commit || ver.current_commit || "desconhecido");
+  const currentBranch = (upd?.current_branch || ver.current_branch || "main");
+  const isWindowsHost = plat.detected === "windows";
+  const hiddenCount = (plat.hidden_providers || []).length;
+
   return `
     <div class="page-wrap">
       <div class="page-header">
         <div>
           <h1 class="page-title">Configurações</h1>
-          <p class="page-desc">Inicialização com o Windows, bandeja do sistema e gerenciamento completo de lâmpadas Tuya LAN.</p>
+          <p class="page-desc">Perfil de plataforma (${esc(plat.badge)}), atualizações, bandeja do sistema e gerenciamento de lâmpadas Tuya LAN.</p>
         </div>
       </div>
 
       <div class="card">
-        <div class="card-header"><div class="card-title">Sistema & Bandeja do Windows</div></div>
-        <div class="stack">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
-            <div>
-              <div style="font-weight:500">Iniciar junto com o Windows</div>
-              <div style="font-size:12px;color:var(--muted-fg)">Inicia minimizado na bandeja do sistema via Registro (<span class="mono">HKCU\\...\\Run</span>).</div>
+        <div class="card-header">
+          <div>
+            <div class="card-title">Perfil de Plataforma</div>
+            <div class="card-subtitle">
+              Detectado: <strong style="color:var(--fg)">${esc(plat.os_label)}</strong> ·
+              Ativo: <strong style="color:var(--fg)">${esc(plat.profile_label)}</strong>
+              ${hiddenCount ? ` · ${hiddenCount} módulo(s) Windows oculto(s)` : ""}
             </div>
-            <button id="set-autostart-switch" class="switch ${state.autostart ? "checked" : ""}" role="switch" aria-checked="${state.autostart}">
-              <span class="switch-thumb"></span>
-            </button>
           </div>
+        </div>
+        <div class="stack">
+          <div class="segmented" id="platform-profile-selector">
+            <button type="button" class="seg-btn ${plat.mode === "auto" ? "active" : ""}" data-platform-mode="auto">Automático</button>
+            <button type="button" class="seg-btn ${plat.mode === "windows" ? "active" : ""}" data-platform-mode="windows">Windows (Completo)</button>
+            <button type="button" class="seg-btn ${plat.mode === "linux" ? "active" : ""}" data-platform-mode="linux">Laptop (Arch Linux / Enxuto)</button>
+          </div>
+          <div style="font-size:12px;color:var(--muted-fg)">
+            No perfil <strong>Laptop (Arch Linux / Enxuto)</strong>, módulos exclusivos do PC Windows (T-Dagger Bora, M-Vave Chocolate/loopMIDI e OpenRGB inativo) ficam ocultos para manter a barra lateral e o contador limpos.
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Atualizações</div>
+            <div class="card-subtitle">
+              Versão/Commit atual: <span class="mono" style="color:var(--fg)">${esc(currentCommit)}</span>
+              (<span class="mono">${esc(currentBranch)}</span>) · Plataforma: <strong style="color:var(--fg)">${esc(plat.badge)}</strong>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn btn-sm" id="btn-check-update" ${state.updateChecking ? "disabled" : ""}>
+              ${state.updateChecking ? "Verificando…" : "Buscar atualização"}
+            </button>
+            ${(upd?.status === "update_available" || ver.can_auto_update) ? `
+              <button type="button" class="btn btn-sm btn-brand" id="btn-apply-update" ${state.updateApplying ? "disabled" : ""}>
+                ${state.updateApplying ? "Atualizando…" : "Atualizar agora"}
+              </button>
+            ` : ""}
+          </div>
+        </div>
+
+        ${upd ? `
+          <div class="update-status-box ${upd.status === "up_to_date" ? "ok" : upd.status === "update_available" ? "available" : "err"}">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <strong>
+                ${upd.status === "up_to_date" ? "Atualizado" : upd.status === "update_available" ? "Nova atualização disponível" : "Erro ao verificar"}
+              </strong>
+              ${upd.latest_commit ? `<span class="mono" style="font-size:11.5px;opacity:.85">remoto: ${esc(upd.latest_commit)} (${esc(upd.source || "git")})</span>` : ""}
+            </div>
+            <div style="color:var(--muted-fg);font-size:12.5px">${esc(upd.message || upd.error || "")}</div>
+            ${upd.latest_message && upd.status === "update_available" ? `
+              <div class="mono" style="font-size:11.5px;color:var(--fg)">Último commit: ${esc(upd.latest_commit)} — ${esc(upd.latest_message)}</div>
+            ` : ""}
+          </div>
+        ` : ""}
+
+        ${applyRes ? `
+          <div class="update-status-box ${applyRes.ok ? "ok" : "err"}" style="margin-top:10px">
+            <strong>${applyRes.ok ? (applyRes.needs_restart ? "Atualização concluída — reinicie o app" : "Repositório já atualizado") : "Ação manual necessária"}</strong>
+            <div style="color:var(--muted-fg);font-size:12.5px">${esc(applyRes.message || "")}</div>
+            ${applyRes.error ? `<div class="mono" style="font-size:11.5px;color:#fca5a5">${esc(applyRes.error)}</div>` : ""}
+            ${applyRes.repo_url && applyRes.manual_required ? `
+              <div><a href="${esc(applyRes.repo_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm">Abrir GitHub (Igor182/setup-hub)</a></div>
+            ` : ""}
+          </div>
+        ` : ""}
+      </div>
+
+      <div class="card">
+        <div class="card-header"><div class="card-title">Sistema & Bandeja</div></div>
+        <div class="stack">
+          ${isWindowsHost ? `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+              <div>
+                <div style="font-weight:500">Iniciar junto com o Windows</div>
+                <div style="font-size:12px;color:var(--muted-fg)">Inicia minimizado na bandeja do sistema via Registro (<span class="mono">HKCU\\...\\Run</span>).</div>
+              </div>
+              <button id="set-autostart-switch" class="switch ${state.autostart ? "checked" : ""}" role="switch" aria-checked="${state.autostart}">
+                <span class="switch-thumb"></span>
+              </button>
+            </div>
+          ` : ""}
 
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
             <div>
@@ -1924,14 +2054,16 @@ function renderSettingsView() {
         </div>
       </div>
 
-      <div class="card">
-        <div class="card-header"><div class="card-title">OpenRGB SDK Server</div></div>
-        <form id="form-openrgb" class="grid-3" style="align-items:end">
-          <div class="field"><label class="field-label">Host</label><input id="inp-rgb-host" type="text" value="${esc(openrgbHost)}" /></div>
-          <div class="field"><label class="field-label">Porta</label><input id="inp-rgb-port" type="number" value="${esc(openrgbPort)}" /></div>
-          <div><button type="submit" class="btn">Salvar Endereço</button></div>
-        </form>
-      </div>
+      ${isProviderVisible("rgb_universal") ? `
+        <div class="card">
+          <div class="card-header"><div class="card-title">OpenRGB SDK Server</div></div>
+          <form id="form-openrgb" class="grid-3" style="align-items:end">
+            <div class="field"><label class="field-label">Host</label><input id="inp-rgb-host" type="text" value="${esc(openrgbHost)}" /></div>
+            <div class="field"><label class="field-label">Porta</label><input id="inp-rgb-port" type="number" value="${esc(openrgbPort)}" /></div>
+            <div><button type="submit" class="btn">Salvar Endereço</button></div>
+          </form>
+        </div>
+      ` : ""}
     </div>
     ${renderLampModals()}
   `;
@@ -2777,6 +2909,76 @@ function bindViewEvents() {
         toast("Configurações MIDI salvas em midi_config.json!", "success");
       } catch (err) {
         toast(`Erro ao salvar configurações MIDI: ${err.message}`, "error");
+      }
+    };
+  }
+
+  // Settings — Perfil de Plataforma
+  $$("[data-platform-mode]").forEach((btn) => {
+    btn.onclick = async () => {
+      const mode = btn.dataset.platformMode;
+      if (!mode) return;
+      try {
+        const res = await client.setPlatformProfile(mode);
+        if (res.snapshot) {
+          state.snapshot = res.snapshot;
+        } else if (res.platform) {
+          state.snapshot.platform = res.platform;
+        }
+        renderMain();
+        toast(`Perfil alterado para: ${getPlatformInfo().profile_label}`, "success");
+      } catch (err) {
+        toast(`Erro ao alterar perfil: ${err.message}`, "error");
+      }
+    };
+  });
+
+  // Settings — Atualizações
+  const btnCheckUpdate = $("#btn-check-update");
+  if (btnCheckUpdate) {
+    btnCheckUpdate.onclick = async () => {
+      state.updateChecking = true;
+      state.updateApplyResult = null;
+      renderMain();
+      try {
+        const res = await client.checkForUpdates();
+        state.updateCheck = res;
+        if (res.status === "up_to_date") toast("Setup Hub já está atualizado!", "success");
+        else if (res.status === "update_available") toast(`Nova atualização disponível (${res.latest_commit})!`, "info");
+        else toast(res.message || "Erro ao verificar atualização.", "error");
+      } catch (err) {
+        state.updateCheck = { status: "error", message: `Erro ao verificar atualizações: ${err.message}`, error: err.message };
+        toast(`Erro ao verificar atualização: ${err.message}`, "error");
+      } finally {
+        state.updateChecking = false;
+        renderMain();
+      }
+    };
+  }
+
+  const btnApplyUpdate = $("#btn-apply-update");
+  if (btnApplyUpdate) {
+    btnApplyUpdate.onclick = async () => {
+      state.updateApplying = true;
+      renderMain();
+      try {
+        const res = await client.applyUpdate();
+        state.updateApplyResult = res;
+        if (res.ok && res.updated) {
+          if (state.snapshot.version) state.snapshot.version.current_commit = res.current_commit;
+          state.updateCheck = { ...(state.updateCheck || {}), status: "up_to_date", current_commit: res.current_commit, message: res.message };
+          toast("Atualizado com sucesso! Reinicie o app.", "success");
+        } else if (res.ok) {
+          toast(res.message || "Repositório já atualizado.", "success");
+        } else {
+          toast(res.message || "Não foi possível atualizar automaticamente.", "error");
+        }
+      } catch (err) {
+        state.updateApplyResult = { ok: false, message: `Erro ao aplicar atualização: ${err.message}`, error: err.message };
+        toast(`Erro ao atualizar: ${err.message}`, "error");
+      } finally {
+        state.updateApplying = false;
+        renderMain();
       }
     };
   }

@@ -8,7 +8,6 @@ estendida com suporte a USB (Report ID 0x02), controle da Lightbar e leitura de 
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 from dataclasses import dataclass, field
 from enum import IntEnum
 import hashlib
@@ -20,6 +19,9 @@ import sys
 import threading
 import zlib
 from typing import Any, Callable
+
+if sys.platform == "win32":
+    from ctypes import wintypes
 
 from .base import BaseProvider, ProviderStatus
 

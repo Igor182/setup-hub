@@ -9,6 +9,7 @@ import threading
 from typing import Any
 
 from core.paths import get_app_dir, get_resource_dir
+from core.platform_profile import VALID_PROFILE_MODES, normalize_profile_mode
 from providers.smart_lamp import (
     SmartLampConfig,
     delete_lamp_from_files,
@@ -50,6 +51,7 @@ DEFAULT_DEVICES_CONFIG: dict[str, Any] = {
     "app": {
         "autostart": False,
         "minimize_to_tray": True,
+        "platform_profile": "auto",
     },
 }
 
@@ -213,6 +215,19 @@ class ConfigManager:
             cfg["smart_lamps"] = [lamp.to_dict(include_secret=False) for lamp in lamps]
             cfg.pop("smart_lamp", None)
             return cfg
+
+    def get_platform_profile_mode(self) -> str:
+        with self._lock:
+            cfg = self.load_devices_config()
+            return normalize_profile_mode((cfg.get("app") or {}).get("platform_profile", "auto"))
+
+    def set_platform_profile_mode(self, mode: str) -> str:
+        cleaned = str(mode or "").strip().lower()
+        if cleaned not in VALID_PROFILE_MODES:
+            raise ValueError(f"Perfil de plataforma inválido: {mode!r}. Use: {', '.join(VALID_PROFILE_MODES)}")
+        with self._lock:
+            self.save_devices_config({"app": {"platform_profile": cleaned}})
+            return cleaned
 
     def list_smart_lamps(self, *, include_secret: bool = False) -> list[dict[str, Any]]:
         with self._lock:

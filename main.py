@@ -48,7 +48,12 @@ from windows.window_state import (
 
 def _resolve_icon_path() -> Path | None:
     res = get_resource_dir()
-    for rel in ("assets/icon.ico", "assets/icon.png"):
+    candidates = (
+        ("assets/icon.ico", "assets/icon.png")
+        if sys.platform == "win32"
+        else ("assets/icon.png", "assets/icon.ico")
+    )
+    for rel in candidates:
         candidate = res / rel
         if candidate.exists():
             return candidate
@@ -201,7 +206,11 @@ def _run_desktop(host: str, port: int, *, start_hidden: bool) -> None:
         server.should_exit = True
 
     tray = SystemTrayController(hub, on_open=_show_window, on_quit=_quit_app)
-    tray.start()
+    tray_active = False
+    try:
+        tray_active = bool(tray.start())
+    except Exception:
+        tray_active = False
 
     window = webview.create_window(
         title=window_title,
@@ -244,7 +253,7 @@ def _run_desktop(host: str, port: int, *, start_hidden: bool) -> None:
             return True
         cfg = hub.config_manager.load_devices_config()
         minimize_to_tray = bool((cfg.get("app") or {}).get("minimize_to_tray", True))
-        if minimize_to_tray:
+        if minimize_to_tray and tray_active:
             window.hide()
             return False
         force_quit["value"] = True
@@ -263,7 +272,7 @@ def _run_desktop(host: str, port: int, *, start_hidden: bool) -> None:
 
     try:
         webview.start(
-            gui="edgechromium",
+            gui="edgechromium" if sys.platform == "win32" else None,
             debug=False,
             icon=str(icon_path) if icon_path is not None else None,
         )

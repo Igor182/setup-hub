@@ -9,6 +9,8 @@ from typing import Any, Callable
 from core.config_manager import ConfigManager
 from core.debouncer import StateDebouncer
 from core.game_monitor import DualSenseGameMonitor
+from core.platform_profile import WINDOWS_ONLY_PROVIDERS, build_platform_info
+from core.updater import get_current_version_info
 from providers.base import BaseProvider
 from providers.dualsense_provider import DualSenseProvider
 from providers.mvave_chocolate import MVaveChocolateProvider
@@ -73,6 +75,8 @@ class SetupHubManager:
 
     def start_background_watchers(self) -> None:
         """Inicia o monitor de jogos e a auto-detecção (hot-plug 1.5s) do DualSense."""
+        if self.get_platform_info().get("active") != "windows":
+            return
         self.game_monitor.start()
         ds_provider = self.providers.get("dualsense")
         if isinstance(ds_provider, DualSenseProvider):
@@ -150,9 +154,18 @@ class SetupHubManager:
     def connect_all(self, *, background: bool = False) -> dict[str, bool]:
         """Conecta todos os providers em paralelo sem travar o sistema se algum estiver offline."""
         def _run() -> dict[str, bool]:
+            active_profile = self.get_platform_info().get("active", "windows")
             results: dict[str, bool] = {}
-            with ThreadPoolExecutor(max_workers=max(1, len(self.providers)), thread_name_prefix="hub-connect") as pool:
-                future_map = {pool.submit(self._safe_connect, p): pid for pid, p in self.providers.items()}
+            target_providers = {
+                pid: p
+                for pid, p in self.providers.items()
+                if not (active_profile == "linux" and pid in WINDOWS_ONLY_PROVIDERS)
+            }
+            for pid in self.providers:
+                if pid not in target_providers:
+                    results[pid] = False
+            with ThreadPoolExecutor(max_workers=max(1, len(target_providers)), thread_name_prefix="hub-connect") as pool:
+                future_map = {pool.submit(self._safe_connect, p): pid for pid, p in target_providers.items()}
                 for fut, pid in future_map.items():
                     results[pid] = fut.result()
             self._emit_event("state_snapshot", self.get_snapshot(refresh_hardware=False))
@@ -190,6 +203,35 @@ class SetupHubManager:
             return provider.get_status(refresh_hardware=refresh_hardware).to_dict()
         return provider.get_status().to_dict()
 
+    def get_platform_info(
+        self,
+        *,
+        providers_status: dict[str, dict[str, Any]] | None = None,
+        system_name: str | None = None,
+    ) -> dict[str, Any]:
+        mode = self.config_manager.get_platform_profile_mode()
+        if providers_status is None:
+            providers_status = {}
+            for pid, provider in self.providers.items():
+                try:
+                    if isinstance(provider, SmartLampProvider):
+                        providers_status[pid] = provider.get_status(refresh_hardware=False).to_dict()
+                    else:
+                        providers_status[pid] = provider.get_status().to_dict()
+                except Exception:
+                    providers_status[pid] = {"provider_id": pid, "connected": False, "state": {}}
+        return build_platform_info(
+            mode,
+            providers_status=providers_status,
+            system_name=system_name,
+        )
+
+    def set_platform_profile_mode(self, mode: str) -> dict[str, Any]:
+        self.config_manager.set_platform_profile_mode(mode)
+        snapshot = self.get_snapshot(refresh_hardware=False)
+        self._emit_event("state_snapshot", snapshot)
+        return snapshot["platform"]
+
     def get_snapshot(self, *, refresh_hardware: bool = False) -> dict[str, Any]:
         providers_status: dict[str, Any] = {}
         for pid, provider in self.providers.items():
@@ -208,12 +250,16 @@ class SetupHubManager:
                     "error": str(exc),
                 }
 
+        platform_info = self.get_platform_info(providers_status=providers_status)
+
         return {
             "providers": providers_status,
             "scenes": self.scene_engine.list_scenes(),
             "active_scene_id": self.scene_engine.active_scene_id,
             "game_profiles": self.game_monitor.get_state_dict(),
             "config": self.config_manager.get_public_devices_config(),
+            "platform": platform_info,
+            "version": get_current_version_info(),
         }
 
     def update_provider_state(

@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from core.game_monitor import list_running_processes
 from core.hub import SetupHubManager
 from core.paths import get_resource_dir
+from core.updater import apply_update, check_for_updates, get_current_version_info
 from providers.smart_lamp import scan_lan_devices, test_lamp_connection
 from windows.autostart import is_autostart_enabled, set_autostart
 
@@ -68,6 +69,10 @@ class ConfigUpdateRequest(BaseModel):
 class AutostartRequest(BaseModel):
     enabled: bool
     start_in_tray: bool = True
+
+
+class PlatformProfileRequest(BaseModel):
+    mode: str = "auto"
 
 
 class GameProfileUpsertRequest(BaseModel):
@@ -534,6 +539,34 @@ def create_app(
         res = set_autostart(body.enabled, start_in_tray=body.start_in_tray)
         manager.config_manager.save_devices_config({"app": {"autostart": bool(res.get("enabled", False))}})
         return res
+
+    @app.get("/api/system/platform")
+    def get_platform_profile() -> dict[str, Any]:
+        return manager.get_platform_info()
+
+    @app.put("/api/system/platform")
+    @app.post("/api/system/platform")
+    def update_platform_profile(body: PlatformProfileRequest) -> dict[str, Any]:
+        try:
+            platform_info = manager.set_platform_profile_mode(body.mode)
+            return {
+                "platform": platform_info,
+                "snapshot": manager.get_snapshot(refresh_hardware=False),
+            }
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/update/status")
+    def get_update_status() -> dict[str, Any]:
+        return get_current_version_info()
+
+    @app.get("/api/update/check")
+    def check_update() -> dict[str, Any]:
+        return check_for_updates()
+
+    @app.post("/api/update/apply")
+    def apply_update_endpoint() -> dict[str, Any]:
+        return apply_update()
 
     @app.get("/api/lamps")
     def list_lamps() -> dict[str, Any]:

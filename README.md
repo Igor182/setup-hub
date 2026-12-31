@@ -31,7 +31,7 @@ Aplicação desktop nativa para **Windows** (Dark Mode estilo Geist) que central
 - **Windows 10/11 (64 bits)** com **Microsoft Edge WebView2** (já presente no Windows 10/11)
 - **Python 3.12+**
 
-### Passo a passo
+### Passo a passo (Windows)
 ```powershell
 # 1. Criar e ativar o ambiente virtual
 python -m venv .venv
@@ -39,6 +39,22 @@ python -m venv .venv
 
 # 2. Instalar as dependências
 pip install -r requirements.txt
+```
+
+### Executando no Arch Linux (Perfil Laptop / Enxuto)
+
+O Setup Hub detecta automaticamente o sistema operacional (`Windows` vs. `Arch Linux`), ocultando na barra lateral os módulos exclusivos do PC Windows (`T-Dagger Bora`, `M-Vave Chocolate / loopMIDI` e `OpenRGB` quando inativo). Você também pode alternar manualmente entre **Automático**, **Windows (Completo)** e **Laptop (Arch Linux / Enxuto)** na aba **Configurações**, além de verificar e aplicar atualizações diretamente pela seção **Atualizações**.
+
+```bash
+# 1. Pacotes de sistema necessários para janela nativa (GTK3 + WebKit2) e bandeja (AppIndicator)
+sudo pacman -S python python-gobject webkit2gtk-4.1 libappindicator
+
+# 2. Executar pelo script (cria o .venv com --system-site-packages e instala requirements.txt)
+./scripts/run_arch.sh
+
+# Opcional: forçar reinstalação de dependências ou abrir apenas o servidor web
+./scripts/run_arch.sh --install
+./scripts/run_arch.sh --web
 ```
 
 ---
