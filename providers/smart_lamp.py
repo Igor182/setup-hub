@@ -674,8 +674,19 @@ class SmartLampProvider(BaseProvider):
             valid_ids.add(cfg.device_id)
             if cfg.device_id in self._units:
                 unit = self._units[cfg.device_id]
+                old_cfg = unit.config
+                ip_changed = cfg.ip_address != old_cfg.ip_address
+                creds_changed = (
+                    cfg.local_key != old_cfg.local_key
+                    or abs(cfg.version - old_cfg.version) > 0.01
+                    or cfg.bulb_type != old_cfg.bulb_type
+                )
                 unit.config = cfg
-                if not unit.resolved_ip and cfg.ip_address:
+                if ip_changed or creds_changed or (cfg.ip_address and not unit.connected and unit.resolved_ip != cfg.ip_address):
+                    self._close_unit(unit)
+                    unit.resolved_ip = cfg.ip_address
+                    unit.last_error = None
+                elif not unit.resolved_ip and cfg.ip_address:
                     unit.resolved_ip = cfg.ip_address
             else:
                 self._units[cfg.device_id] = _LampUnit(config=cfg)
@@ -776,9 +787,12 @@ class SmartLampProvider(BaseProvider):
             unit.last_error = "Biblioteca 'tinytuya' não instalada."
             return False
 
-        # 1) Tenta IP já conhecido/em cache primeiro (conexão instantânea se DHCP não mudou)
-        candidate_ip = unit.resolved_ip or unit.config.ip_address
-        if candidate_ip:
+        # 1) Tenta primeiro o IP configurado em devices.json e eventual IP em cache (deduplicados)
+        candidates: list[str] = []
+        for ip in (unit.config.ip_address, unit.resolved_ip):
+            if ip and ip not in candidates:
+                candidates.append(ip)
+        for candidate_ip in candidates:
             try:
                 if self._try_connect_unit_at_ip(unit, candidate_ip, unit.config.version):
                     return True
@@ -795,7 +809,7 @@ class SmartLampProvider(BaseProvider):
                     ver = float(found.get("version") or unit.config.version)
                 except (TypeError, ValueError):
                     ver = unit.config.version
-                if new_ip != candidate_ip or not candidate_ip:
+                if new_ip not in candidates:
                     try:
                         if self._try_connect_unit_at_ip(unit, new_ip, ver):
                             return True

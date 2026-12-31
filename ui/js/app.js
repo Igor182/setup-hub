@@ -62,6 +62,22 @@ function isProviderVisible(providerId) {
   return list.includes(providerId);
 }
 
+function isAnyModalOpen() {
+  return Boolean(state.editingSceneId || state.lampModal || state.lampDeleteConfirmId);
+}
+
+function bindSafeBackdropClose(backdropEl, onClose) {
+  if (!backdropEl) return;
+  let startedOnBackdrop = false;
+  backdropEl.onmousedown = (ev) => {
+    startedOnBackdrop = ev.target === backdropEl;
+  };
+  backdropEl.onclick = (ev) => {
+    if (startedOnBackdrop && ev.target === backdropEl) onClose();
+    startedOnBackdrop = false;
+  };
+}
+
 /* ---------- Utilitários ---------- */
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -1742,10 +1758,13 @@ function getConfiguredLampsForUi() {
 
   for (const cfg of cfgLamps) {
     const live = liveById.get(cfg.device_id) || {};
+    const displayIp = live.connected
+      ? (live.ip_address || cfg.ip_address || "")
+      : (cfg.ip_address || live.ip_address || "");
     merged.set(cfg.device_id, {
       device_id: cfg.device_id,
       name: cfg.name || live.name || cfg.device_id,
-      ip_address: live.ip_address || cfg.ip_address || "",
+      ip_address: displayIp,
       configured_ip: cfg.ip_address || "",
       version: String(cfg.version ?? live.version ?? "3.3"),
       bulb_type: String(cfg.bulb_type || live.bulb_type || "B").toUpperCase(),
@@ -1778,7 +1797,7 @@ function openLampModal(mode = "create", initial = {}) {
     original_device_id: mode === "edit" ? (initial.device_id || null) : null,
     name: initial.name || "",
     device_id: initial.device_id || "",
-    ip_address: initial.ip_address || initial.configured_ip || "",
+    ip_address: initial.configured_ip || initial.ip_address || "",
     local_key: initial.local_key || "",
     version: String(initial.version || "3.3"),
     bulb_type: String(initial.bulb_type || "B").toUpperCase(),
@@ -2185,11 +2204,7 @@ function bindViewEvents() {
   const backdrop = $("#scene-editor-backdrop");
   if (closeBtn) closeBtn.onclick = closeModal;
   if (cancelBtn) cancelBtn.onclick = closeModal;
-  if (backdrop) {
-    backdrop.onclick = (ev) => {
-      if (ev.target === backdrop) closeModal();
-    };
-  }
+  bindSafeBackdropClose(backdrop, closeModal);
   const deleteSceneBtn = $("#btn-delete-scene-modal");
   if (deleteSceneBtn) {
     deleteSceneBtn.onclick = async () => {
@@ -3295,11 +3310,7 @@ function bindViewEvents() {
   };
 
   const lampBackdrop = $("#lamp-modal-backdrop");
-  if (lampBackdrop) {
-    lampBackdrop.onclick = (ev) => {
-      if (ev.target === lampBackdrop) closeLampModal();
-    };
-  }
+  bindSafeBackdropClose(lampBackdrop, closeLampModal);
   const btnCloseLm = $("#btn-close-lamp-modal");
   if (btnCloseLm) btnCloseLm.onclick = closeLampModal;
   const btnCancelLm = $("#btn-cancel-lamp-modal");
@@ -3407,14 +3418,10 @@ function bindViewEvents() {
 
   // Confirmação de remoção de lâmpada
   const delBackdrop = $("#lamp-delete-backdrop");
-  if (delBackdrop) {
-    delBackdrop.onclick = (ev) => {
-      if (ev.target === delBackdrop) {
-        state.lampDeleteConfirmId = null;
-        renderMain();
-      }
-    };
-  }
+  bindSafeBackdropClose(delBackdrop, () => {
+    state.lampDeleteConfirmId = null;
+    renderMain();
+  });
   const btnCancelDel = $("#btn-cancel-delete-lamp");
   if (btnCancelDel) {
     btnCancelDel.onclick = () => {
@@ -3568,27 +3575,29 @@ client.subscribe((event, data) => {
   }
   if (event === "state_snapshot") {
     state.snapshot = data;
-    renderMain();
+    if (isAnyModalOpen()) updateChrome();
+    else renderMain();
   } else if (event === "provider_updated" && data?.provider_id) {
     state.snapshot.providers[data.provider_id] = data;
-    // Evita destruir slider ou input numérico/cor enquanto o usuário está editando ativamente
+    // Evita destruir modal ou input/select enquanto o usuário está editando ativamente
     const activeEl = document.activeElement;
-    if (activeEl && activeEl.tagName === "INPUT" && ["range", "number", "color", "text"].includes(activeEl.type)) {
+    if (isAnyModalOpen() || (activeEl && ["INPUT", "SELECT"].includes(activeEl.tagName))) {
       updateChrome();
     } else {
       renderMain();
     }
   } else if (event === "scene_applied" && data?.snapshot) {
     state.snapshot = data.snapshot;
-    renderMain();
+    if (isAnyModalOpen()) updateChrome();
+    else renderMain();
   } else if (event === "scenes_updated" && data?.scenes) {
     state.snapshot.scenes = data.scenes;
-    if (!state.editingSceneId) renderMain();
+    if (!isAnyModalOpen()) renderMain();
   } else if (event === "game_profiles_updated" && data) {
     state.snapshot.game_profiles = data;
     if (state.tab === "dualsense") {
       const activeEl = document.activeElement;
-      if (activeEl && ["INPUT", "SELECT"].includes(activeEl.tagName)) updateChrome();
+      if (isAnyModalOpen() || (activeEl && ["INPUT", "SELECT"].includes(activeEl.tagName))) updateChrome();
       else renderMain();
     }
   }

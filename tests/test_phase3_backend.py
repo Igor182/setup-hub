@@ -347,6 +347,31 @@ def run_lamp_crud_tests() -> None:
             assert json.loads(root_devices.read_text(encoding="utf-8")) == []
             assert client.delete("/api/lamps/eb_test_001").status_code == 404
 
+    # 7) Garante que SmartLampProvider atualiza `resolved_ip` ao recarregar IP editado em devices.json
+    from providers.smart_lamp import SmartLampConfig, SmartLampProvider
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        rdev = tmp_path / "devices.json"
+        rdev.write_text(
+            json.dumps([{"name": "Quarto", "id": "eb_ip_fix", "key": "0123456789abcdef", "ip": "192.168.1.8", "version": "3.3"}]),
+            encoding="utf-8",
+        )
+        provider = SmartLampProvider(
+            root_devices_file=rdev,
+            devices_file=tmp_path / "config" / "devices.json",
+            env_file=tmp_path / ".env",
+            auto_discover_ip=False,
+        )
+        assert provider._units["eb_ip_fix"].resolved_ip == "192.168.1.8"
+        rdev.write_text(
+            json.dumps([{"name": "Quarto", "id": "eb_ip_fix", "key": "0123456789abcdef", "ip": "192.168.1.4", "version": "3.3"}]),
+            encoding="utf-8",
+        )
+        provider.reload_devices()
+        assert provider._units["eb_ip_fix"].resolved_ip == "192.168.1.4"
+        assert provider._units["eb_ip_fix"].config.ip_address == "192.168.1.4"
+
 
 if __name__ == "__main__":
     run_phase3_tests()
