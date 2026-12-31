@@ -267,6 +267,25 @@ def run_platform_and_updater_tests() -> None:
             assert res_frozen["manual_required"] is True
             assert "build.ps1" in res_frozen["message"]
 
+    # 6) Autostart Linux via XDG (~/.config/autostart/SetupHub.desktop)
+    if sys.platform != "win32":
+        import os
+        from windows.autostart import get_linux_autostart_file, is_autostart_enabled, set_autostart
+
+        with tempfile.TemporaryDirectory() as tmp_xdg:
+            with patch.dict(os.environ, {"XDG_CONFIG_HOME": tmp_xdg}):
+                assert is_autostart_enabled() is False
+                r_on = set_autostart(True, start_in_tray=True)
+                assert r_on["enabled"] is True and r_on["error"] is None
+                desktop_path = get_linux_autostart_file()
+                assert desktop_path.exists()
+                assert "--tray" in desktop_path.read_text(encoding="utf-8")
+                assert is_autostart_enabled() is True
+
+                r_off = set_autostart(False)
+                assert r_off["enabled"] is False
+                assert not desktop_path.exists()
+
     print("[OK] Todos os testes de Perfil de Plataforma (Windows/Arch Linux) e Updater passaram!")
 
 

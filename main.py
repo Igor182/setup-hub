@@ -140,6 +140,17 @@ def _run_desktop(host: str, port: int, *, start_hidden: bool) -> None:
         win32_geom = get_win32_window_geometry(window_title)
         if win32_geom is not None:
             geom = win32_geom
+        elif sys.platform != "win32" and threading.current_thread() is threading.main_thread():
+            # No Linux/GTK, ler win.x/win.width na thread principal do GTK causa deadlock
+            # porque pywebview usa GLib.idle_add + Semaphore.acquire().
+            prev = current_geom["value"]
+            geom = WindowGeometry(
+                x=prev.x,
+                y=prev.y,
+                width=prev.width,
+                height=prev.height,
+                maximized=prev.maximized,
+            )
         else:
             win = window_holder["window"]
             prev = current_geom["value"]
@@ -235,10 +246,34 @@ def _run_desktop(host: str, port: int, *, start_hidden: bool) -> None:
             except Exception:
                 pass
 
-    def _on_moved(*_args) -> None:
+    def _on_moved(*args) -> None:
+        if len(args) >= 2:
+            try:
+                prev = current_geom["value"]
+                current_geom["value"] = WindowGeometry(
+                    x=int(args[0]),
+                    y=int(args[1]),
+                    width=prev.width,
+                    height=prev.height,
+                    maximized=prev.maximized,
+                )
+            except Exception:
+                pass
         _schedule_persist()
 
-    def _on_resized(*_args) -> None:
+    def _on_resized(*args) -> None:
+        if len(args) >= 2:
+            try:
+                prev = current_geom["value"]
+                current_geom["value"] = WindowGeometry(
+                    x=prev.x,
+                    y=prev.y,
+                    width=max(MIN_WINDOW_WIDTH, int(args[0])),
+                    height=max(MIN_WINDOW_HEIGHT, int(args[1])),
+                    maximized=prev.maximized,
+                )
+            except Exception:
+                pass
         _schedule_persist()
 
     def _on_maximized(*_args) -> None:

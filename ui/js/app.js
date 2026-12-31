@@ -2021,17 +2021,19 @@ function renderSettingsView() {
       <div class="card">
         <div class="card-header"><div class="card-title">Sistema & Bandeja</div></div>
         <div class="stack">
-          ${isWindowsHost ? `
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
-              <div>
-                <div style="font-weight:500">Iniciar junto com o Windows</div>
-                <div style="font-size:12px;color:var(--muted-fg)">Inicia minimizado na bandeja do sistema via Registro (<span class="mono">HKCU\\...\\Run</span>).</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+            <div>
+              <div style="font-weight:500">${isWindowsHost ? "Iniciar junto com o Windows" : "Iniciar junto com o sistema"}</div>
+              <div style="font-size:12px;color:var(--muted-fg)">
+                ${isWindowsHost
+                  ? 'Inicia minimizado na bandeja do sistema via Registro (<span class="mono">HKCU\\...\\Run</span>).'
+                  : 'Inicia minimizado na bandeja do sistema via XDG Autostart (<span class="mono">~/.config/autostart/SetupHub.desktop</span>).'}
               </div>
-              <button id="set-autostart-switch" class="switch ${state.autostart ? "checked" : ""}" role="switch" aria-checked="${state.autostart}">
-                <span class="switch-thumb"></span>
-              </button>
             </div>
-          ` : ""}
+            <button id="set-autostart-switch" class="switch ${state.autostart ? "checked" : ""}" role="switch" aria-checked="${state.autostart}">
+              <span class="switch-thumb"></span>
+            </button>
+          </div>
 
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
             <div>

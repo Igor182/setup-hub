@@ -1,16 +1,25 @@
-"""Gerenciador de inicialização automática com o Windows (`HKCU\\...\\Run`)."""
+"""Gerenciador de inicialização automática com o sistema (Windows Registry e Linux XDG Autostart)."""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import sys
 from typing import Any
 
-from core.paths import get_app_dir, is_frozen
+from core.paths import get_app_dir, get_resource_dir, is_frozen
 
 RUN_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APP_VALUE_NAME = "SetupHub"
+LINUX_DESKTOP_FILENAME = "SetupHub.desktop"
 ROOT_DIR = get_app_dir()
+
+
+def get_linux_autostart_file() -> Path:
+    """Retorna o caminho padrão XDG Autostart (`~/.config/autostart/SetupHub.desktop`)."""
+    xdg_config = os.getenv("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg_config) if xdg_config else (Path.home() / ".config")
+    return base / "autostart" / LINUX_DESKTOP_FILENAME
 
 
 def find_compiled_exe() -> Path | None:
@@ -24,26 +33,43 @@ def find_compiled_exe() -> Path | None:
 
 
 def build_autostart_command(*, start_in_tray: bool = True, prefer_exe: bool = True) -> str:
-    """Monta comando de inicialização priorizando `SetupHub.exe` compilado ou `pythonw.exe`."""
+    """Monta comando de inicialização (SetupHub.exe/pythonw.exe no Windows ou .venv/python no Linux)."""
     flag = " --tray" if start_in_tray else ""
-    if prefer_exe:
-        compiled = find_compiled_exe()
-        if compiled is not None:
-            return f'"{compiled}"{flag}'
+    if sys.platform == "win32":
+        if prefer_exe:
+            compiled = find_compiled_exe()
+            if compiled is not None:
+                return f'"{compiled}"{flag}'
 
-    exe_path = Path(sys.executable)
-    if exe_path.name.lower() == "python.exe":
-        pythonw = exe_path.with_name("pythonw.exe")
-        if pythonw.exists():
-            exe_path = pythonw
+        exe_path = Path(sys.executable)
+        if exe_path.name.lower() == "python.exe":
+            pythonw = exe_path.with_name("pythonw.exe")
+            if pythonw.exists():
+                exe_path = pythonw
 
-    main_script = ROOT_DIR / "main.py"
-    return f'"{exe_path}" "{main_script}"{flag}'
+        main_script = ROOT_DIR / "main.py"
+        return f'"{exe_path}" "{main_script}"{flag}'
+
+    exe_path = Path(sys.executable).resolve()
+    main_script = (ROOT_DIR / "main.py").resolve()
+    return f"{exe_path} {main_script}{flag}"
 
 
 def is_autostart_enabled() -> bool:
     if sys.platform != "win32":
-        return False
+        desktop_file = get_linux_autostart_file()
+        if not desktop_file.exists():
+            return False
+        try:
+            text = desktop_file.read_text(encoding="utf-8", errors="ignore")
+            for line in text.splitlines():
+                clean = line.strip().lower()
+                if clean in ("hidden=true", "x-gnome-autostart-enabled=false"):
+                    return False
+            return True
+        except OSError:
+            return False
+
     try:
         import winreg
 
@@ -57,9 +83,36 @@ def is_autostart_enabled() -> bool:
 
 
 def set_autostart(enabled: bool, *, start_in_tray: bool = True) -> dict[str, Any]:
-    """Ativa ou desativa a entrada `SetupHub` em `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run`."""
+    """Ativa ou desativa a inicialização automática (Windows Registry ou Linux XDG Autostart)."""
     if sys.platform != "win32":
-        return {"enabled": False, "command": None, "error": "Autostart suportado apenas no Windows."}
+        desktop_file = get_linux_autostart_file()
+        try:
+            if enabled:
+                cmd = build_autostart_command(start_in_tray=start_in_tray, prefer_exe=False)
+                icon_path = get_resource_dir() / "assets" / "icon.png"
+                desktop_file.parent.mkdir(parents=True, exist_ok=True)
+                content = (
+                    "[Desktop Entry]\n"
+                    "Version=1.0\n"
+                    "Type=Application\n"
+                    "Name=Setup Hub\n"
+                    "Comment=Centralizador de iluminação inteligente, DualSense e periféricos\n"
+                    f"Exec={cmd}\n"
+                    f"Path={ROOT_DIR.resolve()}\n"
+                    f"Icon={icon_path.resolve()}\n"
+                    "Terminal=false\n"
+                    "Categories=Utility;\n"
+                    "X-GNOME-Autostart-enabled=true\n"
+                )
+                desktop_file.write_text(content, encoding="utf-8")
+                desktop_file.chmod(0o755)
+                return {"enabled": True, "command": cmd, "path": str(desktop_file), "error": None}
+
+            if desktop_file.exists():
+                desktop_file.unlink()
+            return {"enabled": False, "command": None, "path": str(desktop_file), "error": None}
+        except OSError as exc:
+            return {"enabled": is_autostart_enabled(), "command": None, "error": str(exc)}
 
     try:
         import winreg

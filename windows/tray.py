@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 from typing import Any, Callable
 
@@ -113,7 +114,7 @@ class SystemTrayController:
                 pystray.MenuItem("Apagar Tudo", lambda _i, _m: self._run_bg(self._hub.turn_off_all)),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem(
-                    "Iniciar com o Windows",
+                    "Iniciar com o Windows" if sys.platform == "win32" else "Iniciar com o sistema",
                     self._toggle_autostart,
                     checked=lambda _item: is_autostart_enabled(),
                 ),
