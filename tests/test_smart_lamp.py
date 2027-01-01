@@ -89,10 +89,66 @@ def run_selftest() -> None:
         assert len(multi._resolve_target_units({"lamp": "Luminária"})) == 1
         assert len(multi._resolve_target_units({})) == 2
 
-    # Provider sem credenciais degrada graciosamente
-    empty = SmartLampProvider(configs=[], auto_discover_ip=False)
-    assert empty.connect() is False
-    print("[OK] Selftest do SmartLampProvider (multi-lâmpada, auto-IP, DP25 Slide e proteção de chaves) passou!")
+        # Testa sync_tuya_cloud_keys_and_ips (rotação de chave + novo IP sem expor segredos)
+        import providers.smart_lamp as sl_mod
+
+        tt_path = Path(tmp) / "tinytuya.json"
+        tt_path.write_text(
+            json.dumps({"apiKey": "fake_key", "apiSecret": "fake_secret", "apiRegion": "us", "apiDeviceID": "lamp_01"}),
+            encoding="utf-8",
+        )
+        orig_tuya = sl_mod.tinytuya
+
+        class _FakeCloud:
+            def __init__(self, **_kwargs):
+                pass
+
+            def getdevices(self):
+                return [
+                    {"id": "lamp_01", "name": "Quarto - lâmpada", "key": "NEW_ROTATED_KEY_1", "category": "dj", "mac": "aa:bb:cc:11:22:33"},
+                    {"id": "lamp_02", "name": "Luminária Mesa", "key": "NEW_ROTATED_KEY_2", "category": "dj", "mac": "aa:bb:cc:44:55:66"},
+                ]
+
+        class _FakeTinyTuya:
+            Cloud = _FakeCloud
+
+            @staticmethod
+            def deviceScan(verbose=False, maxretry=6):
+                return {
+                    "192.168.1.33": {"gwId": "lamp_01", "version": "3.3", "mac": "aa:bb:cc:11:22:33"},
+                    "192.168.1.44": {"gwId": "lamp_02", "version": "3.4", "mac": "aa:bb:cc:44:55:66"},
+                }
+
+        sl_mod.tinytuya = _FakeTinyTuya
+        try:
+            sync_res = sl_mod.sync_tuya_cloud_keys_and_ips(
+                app_dir=Path(tmp),
+                tinytuya_file=tt_path,
+                devices_files=[wizard_file],
+                max_retry=2,
+            )
+        finally:
+            sl_mod.tinytuya = orig_tuya
+
+        assert sync_res["synced_count"] == 2
+        assert sync_res["keys_updated"] == 2
+        assert sync_res["ips_updated"] == 2
+        raw_res = json.dumps(sync_res)
+        assert "NEW_ROTATED_KEY" not in raw_res and "fake_secret" not in raw_res
+        updated_disk = json.loads(wizard_file.read_text(encoding="utf-8"))
+        assert updated_disk[0]["key"] == "NEW_ROTATED_KEY_1" and updated_disk[0]["ip"] == "192.168.1.33"
+        assert updated_disk[1]["key"] == "NEW_ROTATED_KEY_2" and updated_disk[1]["ip"] == "192.168.1.44"
+
+        # Provider sem credenciais degrada graciosamente
+        empty = SmartLampProvider(
+            configs=[],
+            root_devices_file=Path(tmp) / "none.json",
+            devices_file=Path(tmp) / "none_cfg.json",
+            env_file=Path(tmp) / "none.env",
+            auto_discover_ip=False,
+        )
+        assert empty.connect() is False
+    print("[OK] Selftest do SmartLampProvider (multi-lâmpada, auto-IP, DP25 Slide, Tuya Cloud Sync e proteção de chaves) passou!")
 
 
 def run_scan(timeout: int = 8) -> list[dict[str, object]]:

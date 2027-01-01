@@ -141,6 +141,7 @@ def run_phase4_tests() -> None:
                 "btn-midi-cubesuite",
                 "data-midi-capture",
                 "midi-live-box",
+                "btn-sync-tuya-cloud",
             ):
                 assert needle in r_js.text, f"Trecho ausente em app.js: {needle}"
 

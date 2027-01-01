@@ -543,6 +543,17 @@ def create_app(
     def reload_lamps() -> dict[str, Any]:
         return manager.reload_smart_lamps()
 
+    @app.post("/api/lamps/sync-cloud")
+    def sync_lamps_cloud(max_retry: int = 6) -> dict[str, Any]:
+        try:
+            return manager.sync_tuya_cloud_lamps(max_retry=max(2, min(12, max_retry)))
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
     @app.post("/api/lamps/scan")
     def scan_lamps(max_retry: int = 6) -> dict[str, Any]:
         try:

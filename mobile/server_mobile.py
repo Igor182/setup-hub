@@ -35,6 +35,7 @@ except ImportError:
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_DEVICES_FILE = BASE_DIR / "devices.json"
 DEFAULT_SCENES_FILE = BASE_DIR / "scenes_config.json"
+DEFAULT_TINYTUYA_FILE = BASE_DIR / "tinytuya.json"
 DEFAULT_HTML_FILE = BASE_DIR / "index.html"
 DEFAULT_MANIFEST_FILE = BASE_DIR / "manifest.json"
 DEFAULT_SW_FILE = BASE_DIR / "sw.js"
@@ -140,9 +141,11 @@ class MobileLampController:
         *,
         devices_file: Path = DEFAULT_DEVICES_FILE,
         scenes_file: Path = DEFAULT_SCENES_FILE,
+        tinytuya_file: Path = DEFAULT_TINYTUYA_FILE,
     ) -> None:
         self.devices_file = Path(devices_file)
         self.scenes_file = Path(scenes_file)
+        self.tinytuya_file = Path(tinytuya_file)
         self._lock = threading.RLock()
         self._lamps: dict[str, MobileLamp] = {}
         self._active_scene_id: str | None = None
@@ -474,6 +477,177 @@ class MobileLampController:
             "state": self.get_public_state(),
         }
 
+    def sync_cloud_keys_and_ips(self, max_retry: int = 6) -> dict[str, Any]:
+        """Consulta a Tuya Cloud (`tinytuya.json`) + scan LAN para atualizar `local_key` e IPs no celular.
+
+        Útil quando uma lâmpada reseta/repareia no app Tuya e rotaciona a chave local.
+        Nunca expõe `local_key`, `apiKey` ou `apiSecret` na resposta HTTP.
+        """
+        if tinytuya is None:
+            raise RuntimeError("Biblioteca 'tinytuya' não instalada.")
+
+        if not self.tinytuya_file.exists():
+            raise FileNotFoundError(
+                "Arquivo 'tinytuya.json' não encontrado na pasta mobile/. "
+                "Copie o tinytuya.json do PC para a pasta mobile/ no celular para sincronizar chaves pela nuvem."
+            )
+
+        tt = json.loads(self.tinytuya_file.read_text(encoding="utf-8"))
+        api_key = str(tt.get("apiKey") or "").strip()
+        api_secret = str(tt.get("apiSecret") or "").strip()
+        if not api_key or not api_secret:
+            raise ValueError("Credenciais 'apiKey'/'apiSecret' ausentes em tinytuya.json.")
+
+        cloud = tinytuya.Cloud(
+            apiRegion=str(tt.get("apiRegion") or "us"),
+            apiKey=api_key,
+            apiSecret=api_secret,
+            apiDeviceID=str(tt.get("apiDeviceID") or ""),
+        )
+        cloud_raw = cloud.getdevices()
+        if isinstance(cloud_raw, dict) and cloud_raw.get("Error"):
+            raise RuntimeError(f"Erro na Tuya Cloud: {cloud_raw.get('Error')}")
+        if not isinstance(cloud_raw, list):
+            raise RuntimeError("Resposta inesperada da Tuya Cloud ao listar dispositivos.")
+
+        cloud_lamps: dict[str, dict[str, Any]] = {}
+        for item in cloud_raw:
+            if not isinstance(item, dict):
+                continue
+            did = str(item.get("id") or item.get("device_id") or "").strip()
+            key = str(item.get("key") or item.get("local_key") or "").strip()
+            cat = str(item.get("category") or "dj").strip().lower()
+            if not did or not key:
+                continue
+            if cat and cat not in LAMP_CATEGORIES:
+                continue
+            cloud_lamps[did] = {
+                "id": did,
+                "name": str(item.get("name") or did).strip(),
+                "key": key,
+                "category": cat or "dj",
+                "mac": str(item.get("mac") or "").strip().lower(),
+                "product_id": str(item.get("product_id") or ""),
+            }
+
+        lan_by_id: dict[str, dict[str, str]] = {}
+        lan_by_mac: dict[str, dict[str, str]] = {}
+        try:
+            raw_scan = tinytuya.deviceScan(verbose=False, maxretry=max(2, min(12, max_retry))) or {}
+            for ip, info in raw_scan.items():
+                if not isinstance(info, dict):
+                    continue
+                gw_id = str(info.get("gwId") or info.get("id") or "").strip()
+                mac = str(info.get("mac") or "").strip().lower()
+                ver = str(info.get("version") or info.get("ver") or "").strip()
+                entry_info = {"ip": str(ip), "version": ver}
+                if gw_id:
+                    lan_by_id[gw_id] = entry_info
+                if mac:
+                    lan_by_mac[mac] = entry_info
+        except Exception:
+            pass
+
+        keys_updated = 0
+        ips_updated = 0
+        lamp_summaries: list[dict[str, Any]] = []
+
+        with self._lock:
+            existing_list: list[dict[str, Any]] = []
+            if self.devices_file.exists():
+                try:
+                    parsed = json.loads(self.devices_file.read_text(encoding="utf-8"))
+                    if isinstance(parsed, list):
+                        existing_list = [x for x in parsed if isinstance(x, dict)]
+                except Exception:
+                    existing_list = []
+
+            by_id: dict[str, dict[str, Any]] = {}
+            for entry in existing_list:
+                eid = str(entry.get("id") or entry.get("device_id") or "").strip()
+                if eid:
+                    by_id[eid] = entry
+
+            file_changed = False
+            for did, cinfo in cloud_lamps.items():
+                lan_info = lan_by_id.get(did) or (lan_by_mac.get(cinfo["mac"]) if cinfo["mac"] else None) or {}
+                new_ip = str(lan_info.get("ip") or "").strip()
+                new_ver = str(lan_info.get("version") or "").strip()
+                key_changed = False
+                ip_changed = False
+
+                if did in by_id:
+                    entry = by_id[did]
+                    current_key = str(entry.get("key") or entry.get("local_key") or "").strip()
+                    if current_key != cinfo["key"]:
+                        entry["key"] = cinfo["key"]
+                        if "local_key" in entry:
+                            entry["local_key"] = cinfo["key"]
+                        key_changed = True
+                        file_changed = True
+                    if new_ip and str(entry.get("ip") or "").strip() != new_ip:
+                        entry["ip"] = new_ip
+                        ip_changed = True
+                        file_changed = True
+                    if new_ver and str(entry.get("version") or "").strip() != new_ver:
+                        entry["version"] = new_ver
+                        file_changed = True
+                    if cinfo["name"] and not entry.get("name"):
+                        entry["name"] = cinfo["name"]
+                        file_changed = True
+                    final_ip = str(entry.get("ip") or new_ip)
+                    final_ver = str(entry.get("version") or new_ver or "3.3")
+                else:
+                    new_entry = {
+                        "name": cinfo["name"],
+                        "id": did,
+                        "key": cinfo["key"],
+                        "mac": cinfo["mac"],
+                        "category": cinfo["category"],
+                        "product_id": cinfo["product_id"],
+                        "ip": new_ip,
+                        "version": new_ver or "3.3",
+                    }
+                    existing_list.append(new_entry)
+                    by_id[did] = new_entry
+                    key_changed = True
+                    ip_changed = bool(new_ip)
+                    file_changed = True
+                    final_ip = new_ip
+                    final_ver = new_ver or "3.3"
+
+                if key_changed:
+                    keys_updated += 1
+                if ip_changed:
+                    ips_updated += 1
+                lamp_summaries.append(
+                    {
+                        "name": cinfo["name"],
+                        "device_id": did,
+                        "ip_address": final_ip or None,
+                        "version": final_ver,
+                        "key_updated": key_changed,
+                        "ip_updated": ip_changed,
+                    }
+                )
+
+            if file_changed or not self.devices_file.exists():
+                self.devices_file.parent.mkdir(parents=True, exist_ok=True)
+                self.devices_file.write_text(
+                    json.dumps(existing_list, indent=4, ensure_ascii=False) + "\n",
+                    encoding="utf-8",
+                )
+
+            self.reload_lamps()
+
+        return {
+            "synced_count": len(cloud_lamps),
+            "keys_updated": keys_updated,
+            "ips_updated": ips_updated,
+            "lamps": lamp_summaries,
+            "state": self.get_public_state(),
+        }
+
 
 class ThreadingMobileHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
     daemon_threads = True
@@ -563,6 +737,11 @@ def make_handler(controller: MobileLampController) -> type[BaseHTTPRequestHandle
                     self._send_json(HTTPStatus.OK, res)
                     return
 
+                if path == "/api/lamps/sync-cloud":
+                    res = controller.sync_cloud_keys_and_ips()
+                    self._send_json(HTTPStatus.OK, res)
+                    return
+
                 if path.startswith("/api/scenes/") and path.endswith("/apply"):
                     scene_id = unquote(path[len("/api/scenes/") : -len("/apply")]).strip("/")
                     res = controller.apply_scene(scene_id)
@@ -577,7 +756,7 @@ def make_handler(controller: MobileLampController) -> type[BaseHTTPRequestHandle
                     return
 
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Rota não encontrada: {path}"})
-            except KeyError as exc:
+            except (KeyError, FileNotFoundError) as exc:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})

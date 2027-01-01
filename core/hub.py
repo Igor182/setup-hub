@@ -13,7 +13,7 @@ from providers.base import BaseProvider
 from providers.dualsense_provider import DualSenseProvider
 from providers.mvave_chocolate import MVaveChocolateProvider
 from providers.rgb_universal import RGBUniversalConfig, RGBUniversalProvider
-from providers.smart_lamp import SmartLampProvider
+from providers.smart_lamp import SmartLampProvider, sync_tuya_cloud_keys_and_ips
 from providers.tdagger_bora import TDaggerBoraProvider
 from scenes.engine import SceneEngine
 
@@ -295,6 +295,15 @@ class SetupHubManager:
             self._emit_event("provider_updated", status)
             return status
         return {}
+
+    def sync_tuya_cloud_lamps(self, *, max_retry: int = 6) -> dict[str, Any]:
+        """Sincroniza novas chaves locais na Tuya Cloud + IPs na LAN e recarrega o provider."""
+        summary = sync_tuya_cloud_keys_and_ips(
+            app_dir=self.config_manager.root_devices_file.parent,
+            max_retry=max_retry,
+        )
+        status = self.reload_smart_lamps()
+        return {**summary, "status": status}
 
     def get_dualsense_status(
         self,

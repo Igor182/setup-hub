@@ -661,7 +661,8 @@ function renderSmartLampView() {
           <h1 class="page-title">Lâmpadas Smart</h1>
           <p class="page-desc">Controle local via Tuya LAN com descoberta automática de IP — pronto para 1 ou múltiplas lâmpadas.</p>
         </div>
-        <div style="display:flex;gap:8px">
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-sm btn-brand" id="btn-sync-tuya-cloud" title="Busca novas chaves locais na Tuya Cloud (tinytuya.json) e IPs na LAN após reset de lâmpada">Sincronizar Chaves Tuya</button>
           <button class="btn btn-sm" id="btn-reload-lamps">Recarregar devices.json</button>
           <button class="btn btn-sm" id="btn-reconnect-lamp">Reconectar</button>
         </div>
@@ -1976,6 +1977,29 @@ function bindViewEvents() {
       const scene = $("#lamp-scene-select")?.value || "slide";
       await client.setState("smart_lamp", lampTargetPayload({ power: true, mode, scene, speed, brightness }));
       toast("Modo dinâmico aplicado na lâmpada.", "success");
+    };
+  }
+  const syncCloudBtn = $("#btn-sync-tuya-cloud");
+  if (syncCloudBtn) {
+    syncCloudBtn.onclick = async () => {
+      syncCloudBtn.disabled = true;
+      const origText = syncCloudBtn.textContent;
+      syncCloudBtn.textContent = "Sincronizando…";
+      try {
+        const res = await client.syncLampsCloud();
+        if (res.status) state.snapshot.providers.smart_lamp = res.status;
+        renderMain();
+        const k = Number(res.keys_updated || 0);
+        const i = Number(res.ips_updated || 0);
+        const online = res.status?.state?.connected_count ?? 0;
+        const total = res.status?.state?.lamp_count ?? res.synced_count ?? 0;
+        toast(`Tuya sincronizado (${online}/${total} online · ${k} chave(s) e ${i} IP(s) atualizados).`, "success");
+      } catch (err) {
+        toast(`Erro ao sincronizar Tuya Cloud: ${err.message}`, "error");
+      } finally {
+        syncCloudBtn.disabled = false;
+        syncCloudBtn.textContent = origText;
+      }
     };
   }
   const reloadLampsBtn = $("#btn-reload-lamps");

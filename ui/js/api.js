@@ -175,6 +175,10 @@ export class HubClient {
     return this._json("POST", "/api/lamps/reload");
   }
 
+  async syncLampsCloud() {
+    return this._json("POST", "/api/lamps/sync-cloud");
+  }
+
   async scanLamps() {
     return this._json("POST", "/api/lamps/scan");
   }

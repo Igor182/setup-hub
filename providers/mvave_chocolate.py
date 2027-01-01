@@ -42,6 +42,18 @@ try:
 except ImportError:  # pragma: no cover
     mido = None
 
+try:
+    from winrt.runtime import ApartmentType, init_apartment
+    from winrt.windows.devices.enumeration import DeviceInformation as WinRtDeviceInformation
+    from winrt.windows.devices.midi import MidiInPort as WinRtMidiInPort
+    WINRT_MIDI_AVAILABLE = True
+except ImportError:  # pragma: no cover
+    ApartmentType = None
+    init_apartment = None
+    WinRtDeviceInformation = None
+    WinRtMidiInPort = None
+    WINRT_MIDI_AVAILABLE = False
+
 from .base import BaseProvider, ProviderStatus
 
 BLE_MIDI_SERVICE_UUID = "03b80e5a-ede8-4b33-a751-6ce34ec4c700"
@@ -724,11 +736,11 @@ class MVaveChocolateProvider(BaseProvider):
     # ---------------- Ponte BLE-MIDI Nativa (`bleak` -> `loopMIDI`) ----------------
 
     def start_ble_bridge(self) -> dict[str, Any]:
-        """Inicia o `loopMIDI` (se necessário) e conecta a ponte BLE-MIDI em thread dedicada."""
-        if bleak is None or BleakClient is None or BleakScanner is None:
+        """Inicia o `loopMIDI` (se necessário) e conecta a ponte BLE-MIDI (WinRT MIDI ou bleak) em thread dedicada."""
+        if not WINRT_MIDI_AVAILABLE and (bleak is None or BleakClient is None or BleakScanner is None):
             with self._lock:
                 self._ble_status = "error"
-                self._ble_error = "Biblioteca 'bleak' não instalada."
+                self._ble_error = "Bibliotecas 'winrt-Windows.Devices.Midi' / 'bleak' não instaladas."
             self._emit_update()
             return {"started": False, "error": self._ble_error}
 
@@ -782,6 +794,13 @@ class MVaveChocolateProvider(BaseProvider):
         return {"stopped": True}
 
     def _ble_thread_main(self) -> None:
+        # Obrigatório no Windows: WinRT MidiInPort exige apartamento COM MTA nesta thread
+        if WINRT_MIDI_AVAILABLE and init_apartment is not None and ApartmentType is not None:
+            try:
+                init_apartment(ApartmentType.MULTI_THREADED)
+            except OSError:
+                pass
+
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         with self._lock:
@@ -801,8 +820,88 @@ class MVaveChocolateProvider(BaseProvider):
             with self._lock:
                 self._ble_loop = None
 
+    async def _find_winrt_ble_midi_port(self):
+        """Localiza portas BLE-MIDI pareadas/conectadas expostas pelo driver WinRT MIDI do Windows."""
+        if not WINRT_MIDI_AVAILABLE or WinRtMidiInPort is None or WinRtDeviceInformation is None:
+            return None
+        name_filter = str(self._config.get("device_name_filter") or "").strip().lower()
+        selector = WinRtMidiInPort.get_device_selector()
+        infos = await WinRtDeviceInformation.find_all_async_aqs_filter(selector)
+        fallback_ble = None
+        for info in infos:
+            name_low = str(getattr(info, "name", "") or "").lower()
+            id_low = str(getattr(info, "id", "") or "").lower()
+            is_ble_port = ("bluetooth midi" in name_low) or (".ble" in id_low)
+            if not is_ble_port:
+                continue
+            if any(h in name_low for h in PEDAL_NAME_HINTS) or (name_filter and name_filter in name_low):
+                return info
+            if fallback_ble is None:
+                fallback_ble = info
+        return fallback_ble
+
+    async def _run_winrt_midi_session(self, info: Any) -> bool:
+        """Mantém sessão ativa na porta WinRT BLE-MIDI (ex.: 'FootCtrl (Bluetooth MIDI IN)') -> loopMIDI."""
+        dev_name = str(getattr(info, "name", "") or "M-Vave Chocolate")
+        dev_id = str(getattr(info, "id", "") or "")
+        with self._lock:
+            self._ble_status = "connecting"
+            self._ble_device_name = dev_name
+            self._ble_device_address = "WinRT BLE-MIDI"
+        self._emit_update()
+
+        port = await WinRtMidiInPort.from_id_async(dev_id)
+        if port is None:
+            return False
+
+        def _on_winrt_message(_sender: Any, args: Any) -> None:
+            try:
+                msg = args.message
+                raw = bytes(msg.raw_data)
+                ev = decode_raw_midi_bytes(raw, source="BLE")
+                if ev is not None:
+                    self.handle_midi_event(ev, forward_to_virtual=True)
+            except Exception:
+                pass
+
+        token = port.add_message_received(_on_winrt_message)
+        with self._lock:
+            self._ble_status = "connected"
+            self._ble_error = None
+        self._emit_update()
+
+        try:
+            selector = WinRtMidiInPort.get_device_selector()
+            ticks = 0
+            while not self._ble_stop_event.is_set():
+                await asyncio.sleep(0.25)
+                ticks += 1
+                # A cada ~2s verifica se o dispositivo BLE ainda está ativo no Windows
+                if ticks >= 8:
+                    ticks = 0
+                    try:
+                        infos = await WinRtDeviceInformation.find_all_async_aqs_filter(selector)
+                        still_present = any(str(getattr(i, "id", "")) == dev_id for i in infos)
+                        if not still_present:
+                            break
+                    except Exception:
+                        pass
+        finally:
+            try:
+                port.remove_message_received(token)
+            except Exception:
+                pass
+            try:
+                port.close()
+            except Exception:
+                pass
+
+        return True
+
     async def _scan_for_chocolate(self, timeout_s: float = 5.0):
-        """Escaneia dispositivos BLE anunciando serviço BLE-MIDI ou nome compatível com M-Vave Chocolate."""
+        """Fallback: escaneia dispositivos BLE anunciando serviço BLE-MIDI (não pareados no Windows)."""
+        if BleakScanner is None:
+            return None
         preferred_addr = str(self._config.get("preferred_ble_address") or "").strip().lower()
         name_filter = str(self._config.get("device_name_filter") or "").strip().lower()
 
@@ -833,8 +932,44 @@ class MVaveChocolateProvider(BaseProvider):
                 self._ble_error = None
             self._emit_update()
 
+            # 1) Caminho principal no Windows: WinRT MIDI nativo (funciona imediatamente p/ FootCtrl pareado!)
+            winrt_info = None
+            if WINRT_MIDI_AVAILABLE:
+                try:
+                    winrt_info = await self._find_winrt_ble_midi_port()
+                except Exception as exc:
+                    with self._lock:
+                        self._ble_error = f"Aviso WinRT MIDI: {exc}"
+
+            if self._ble_stop_event.is_set():
+                break
+
+            if winrt_info is not None:
+                try:
+                    await self._run_winrt_midi_session(winrt_info)
+                except Exception as exc:
+                    with self._lock:
+                        self._ble_status = "error"
+                        self._ble_error = f"Falha na sessão WinRT BLE-MIDI: {exc}"
+                    self._emit_update()
+
+                if self._ble_stop_event.is_set():
+                    break
+                with self._lock:
+                    if self._ble_status == "connected":
+                        self._ble_status = "disconnected"
+                self._emit_update()
+                if not bool(self._config.get("auto_reconnect", True)):
+                    break
+                for _ in range(20):
+                    if self._ble_stop_event.is_set():
+                        return
+                    await asyncio.sleep(0.1)
+                continue
+
+            # 2) Fallback: scan BLE via bleak para pedais anunciando livremente (não pareados no Windows)
             try:
-                device = await self._scan_for_chocolate(timeout_s=5.0)
+                device = await self._scan_for_chocolate(timeout_s=4.0)
             except Exception as exc:
                 with self._lock:
                     self._ble_status = "error"
@@ -855,10 +990,10 @@ class MVaveChocolateProvider(BaseProvider):
                 if not bool(self._config.get("auto_reconnect", True)):
                     with self._lock:
                         self._ble_status = "disconnected"
-                        self._ble_error = "M-Vave Chocolate não encontrado via BLE. Ligue o pedal e tente novamente."
+                        self._ble_error = "M-Vave Chocolate não encontrado via Bluetooth. Ligue o pedal (ou pareie como FootCtrl no Windows) e tente novamente."
                     self._emit_update()
                     break
-                for _ in range(20):
+                for _ in range(15):
                     if self._ble_stop_event.is_set():
                         return
                     await asyncio.sleep(0.1)

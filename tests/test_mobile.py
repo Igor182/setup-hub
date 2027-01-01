@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sys
+import tempfile
 import threading
+import urllib.error
 import urllib.request
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -101,6 +103,7 @@ def run_mobile_tests() -> None:
             with urllib.request.urlopen(f"{base}/") as r:
                 html = r.read().decode("utf-8")
                 assert r.status == 200 and "Apagar Todas as Lâmpadas" in html
+                assert "btn-sync-cloud" in html and "Sincronizar Chaves" in html
             with urllib.request.urlopen(f"{base}/manifest.json") as r:
                 mf = json.loads(r.read().decode("utf-8"))
                 assert mf["display"] == "standalone" and len(mf["icons"]) == 2
@@ -154,10 +157,141 @@ def run_mobile_tests() -> None:
         finally:
             srv.shutdown()
             srv.server_close()
+
+        # 4) Sincronização de Chaves Tuya Cloud + LAN Scan (`POST /api/lamps/sync-cloud`)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            tmp_devices = tmp / "devices.json"
+            tmp_scenes = tmp / "scenes_config.json"
+            tmp_tinytuya = tmp / "tinytuya.json"
+
+            tmp_devices.write_text(
+                json.dumps(
+                    [
+                        {
+                            "name": "Quarto - lâmpada",
+                            "id": "lamp_01",
+                            "key": "OLD_SECRET_KEY_111",
+                            "ip": "192.168.1.8",
+                            "version": "3.3",
+                            "category": "dj",
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            tmp_scenes.write_text("{}", encoding="utf-8")
+
+            class _FakeCloud:
+                def __init__(self, **kwargs: str) -> None:
+                    self.kwargs = kwargs
+
+                def getdevices(self) -> list[dict[str, str]]:
+                    return [
+                        {
+                            "id": "lamp_01",
+                            "name": "Quarto - lâmpada",
+                            "key": "NEW_ROTATED_KEY_999",
+                            "category": "dj",
+                            "mac": "aa:bb:cc:dd:ee:01",
+                            "product_id": "prod_1",
+                        },
+                        {
+                            "id": "lamp_02",
+                            "name": "Quarto - Luminária",
+                            "key": "SECOND_LAMP_KEY_777",
+                            "category": "dj",
+                            "mac": "aa:bb:cc:dd:ee:02",
+                            "product_id": "prod_2",
+                        },
+                    ]
+
+            class _FakeTinyTuyaCloud(_FakeTinyTuya):
+                Cloud = _FakeCloud
+
+                @staticmethod
+                def deviceScan(verbose: bool = False, maxretry: int = 4) -> dict:
+                    return {
+                        "192.168.1.9": {"gwId": "lamp_01", "version": "3.3"},
+                        "192.168.1.3": {"gwId": "lamp_02", "version": "3.3"},
+                    }
+
+            sm.tinytuya = _FakeTinyTuyaCloud
+            ctrl_sync = sm.MobileLampController(
+                devices_file=tmp_devices,
+                scenes_file=tmp_scenes,
+                tinytuya_file=tmp_tinytuya,
+            )
+            srv_sync = sm.ThreadingMobileHTTPServer(("127.0.0.1", 0), sm.make_handler(ctrl_sync))
+            port_sync = srv_sync.server_address[1]
+            th_sync = threading.Thread(target=srv_sync.serve_forever, daemon=True)
+            th_sync.start()
+            try:
+                base_sync = f"http://127.0.0.1:{port_sync}"
+
+                # Sem tinytuya.json -> HTTP 404 claro
+                req_missing = urllib.request.Request(
+                    f"{base_sync}/api/lamps/sync-cloud",
+                    data=b"{}",
+                    method="POST",
+                    headers={"Content-Type": "application/json"},
+                )
+                try:
+                    urllib.request.urlopen(req_missing)
+                    raise AssertionError("Esperado HTTP 404 quando tinytuya.json está ausente")
+                except urllib.error.HTTPError as err:
+                    assert err.code == 404
+
+                # Com tinytuya.json -> atualiza chave rotacionada + IP + adiciona nova lâmpada sem vazar segredos
+                tmp_tinytuya.write_text(
+                    json.dumps(
+                        {
+                            "apiKey": "FAKE_API_KEY_123",
+                            "apiSecret": "SUPER_SECRET_CLOUD_456",
+                            "apiRegion": "us",
+                            "apiDeviceID": "lamp_01",
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                req_sync = urllib.request.Request(
+                    f"{base_sync}/api/lamps/sync-cloud",
+                    data=b"{}",
+                    method="POST",
+                    headers={"Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(req_sync) as r:
+                    raw_body = r.read().decode("utf-8")
+                    assert r.status == 200
+                    for forbidden in (
+                        "OLD_SECRET_KEY_111",
+                        "NEW_ROTATED_KEY_999",
+                        "SECOND_LAMP_KEY_777",
+                        "FAKE_API_KEY_123",
+                        "SUPER_SECRET_CLOUD_456",
+                    ):
+                        assert forbidden not in raw_body, f"Segredo vazou na resposta HTTP: {forbidden}"
+                    res_sync = json.loads(raw_body)
+                    assert res_sync["synced_count"] == 2
+                    assert res_sync["keys_updated"] == 2
+                    assert res_sync["ips_updated"] == 2
+                    assert len(res_sync["state"]["lamps"]) == 2
+
+                saved_disk = json.loads(tmp_devices.read_text(encoding="utf-8"))
+                by_id = {d["id"]: d for d in saved_disk}
+                assert by_id["lamp_01"]["key"] == "NEW_ROTATED_KEY_999"
+                assert by_id["lamp_01"]["ip"] == "192.168.1.9"
+                assert by_id["lamp_02"]["key"] == "SECOND_LAMP_KEY_777"
+                assert by_id["lamp_02"]["ip"] == "192.168.1.3"
+                assert ctrl_sync._lamps["lamp_01"].local_key == "NEW_ROTATED_KEY_999"
+                assert ctrl_sync._lamps["lamp_01"].ip_address == "192.168.1.9"
+            finally:
+                srv_sync.shutdown()
+                srv_sync.server_close()
     finally:
         sm.tinytuya = orig_tuya
 
-    print("[OK] Todos os testes do Setup Hub Mobile (PWA, Tuya LAN efêmero 3s, Cenas e instalar.sh) passaram!")
+    print("[OK] Todos os testes do Setup Hub Mobile (PWA, Tuya LAN efêmero 3s, Sync Cloud, Cenas e instalar.sh) passaram!")
 
 
 if __name__ == "__main__":

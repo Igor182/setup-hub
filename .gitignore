@@ -17,6 +17,7 @@ window_state.json
 midi_config.json
 mobile/devices.json
 mobile/scenes_config.json
+mobile/tinytuya.json
 captura_completa.json
 
 # Python
