@@ -1,4 +1,4 @@
-# Hardware Providers
+# Hardware Providers (Multiplataforma: Windows e Linux)
 tinytuya>=1.15.0
 openrgb-python>=0.2.15
 hidapi>=0.14.0
@@ -11,12 +11,12 @@ python-rtmidi>=1.5.8
 python-dotenv>=1.0.1
 pydantic>=2.7.0
 
-# Local Backend & UI Shell (WebView2)
+# Local Backend & UI Shell (Edge WebView2 no Windows / WebKit2GTK no Linux)
 fastapi>=0.115.0
 uvicorn[standard]>=0.30.0
 pywebview>=5.2
 
-# Windows System Tray & Process Monitor
+# System Tray & Process Monitor
 pystray>=0.19.5
 Pillow>=10.4.0
 psutil>=6.0.0

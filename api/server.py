@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import Body, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -19,7 +19,8 @@ from pydantic import BaseModel, Field
 from core.game_monitor import list_running_processes
 from core.hub import SetupHubManager
 from core.paths import get_resource_dir
-from providers.smart_lamp import scan_lan_devices
+from core.updater import apply_update, check_for_updates, get_current_version_info
+from providers.smart_lamp import _parse_wizard_entry, scan_lan_devices, test_lamp_connection
 from windows.autostart import is_autostart_enabled, set_autostart
 
 UI_DIR = get_resource_dir() / "ui"
@@ -44,11 +45,26 @@ class SceneUpsertRequest(BaseModel):
 class SmartLampUpsertRequest(BaseModel):
     name: str
     device_id: str
-    local_key: str
+    local_key: str = ""
     ip_address: str = ""
     version: float = 3.3
     bulb_type: str = "B"
     mac: str = ""
+    original_device_id: str | None = None
+
+
+class SmartLampTestRequest(BaseModel):
+    device_id: str = ""
+    local_key: str = ""
+    ip_address: str = ""
+    version: float = 3.3
+    bulb_type: str = "B"
+    timeout: float = 3.0
+
+
+class JsonImportRequest(BaseModel):
+    content: str = ""
+    data: Any = None
 
 
 class ConfigUpdateRequest(BaseModel):
@@ -58,6 +74,10 @@ class ConfigUpdateRequest(BaseModel):
 class AutostartRequest(BaseModel):
     enabled: bool
     start_in_tray: bool = True
+
+
+class PlatformProfileRequest(BaseModel):
+    mode: str = "auto"
 
 
 class GameProfileUpsertRequest(BaseModel):
@@ -197,6 +217,16 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def disable_ui_asset_cache(request: Request, call_next):
+        response = await call_next(request)
+        path = request.url.path
+        if path in ("/", "/index.html") or path.startswith(("/js/", "/css/")):
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+            response.headers["Pragma"] = "no-cache"
+            response.headers["Expires"] = "0"
+        return response
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
@@ -525,19 +555,115 @@ def create_app(
         manager.config_manager.save_devices_config({"app": {"autostart": bool(res.get("enabled", False))}})
         return res
 
+    @app.get("/api/system/platform")
+    def get_platform_profile() -> dict[str, Any]:
+        return manager.get_platform_info()
+
+    @app.put("/api/system/platform")
+    @app.post("/api/system/platform")
+    def update_platform_profile(body: PlatformProfileRequest) -> dict[str, Any]:
+        try:
+            platform_info = manager.set_platform_profile_mode(body.mode)
+            return {
+                "platform": platform_info,
+                "snapshot": manager.get_snapshot(refresh_hardware=False),
+            }
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/update/status")
+    def get_update_status() -> dict[str, Any]:
+        return get_current_version_info()
+
+    @app.get("/api/update/check")
+    def check_update() -> dict[str, Any]:
+        return check_for_updates()
+
+    @app.post("/api/update/apply")
+    def apply_update_endpoint() -> dict[str, Any]:
+        return apply_update()
+
+    @app.get("/api/lamps")
+    def list_lamps() -> dict[str, Any]:
+        configured = manager.config_manager.list_smart_lamps(include_secret=False)
+        status = manager.get_provider_status("smart_lamp", refresh_hardware=False) if "smart_lamp" in manager.providers else {}
+        live_by_id = {
+            str(item.get("device_id") or ""): item
+            for item in ((status.get("state") or {}).get("lamps") or [])
+            if isinstance(item, dict)
+        }
+        enriched = []
+        for lamp in configured:
+            live = live_by_id.get(lamp["device_id"], {})
+            enriched.append(
+                {
+                    **lamp,
+                    "connected": bool(live.get("connected", False)),
+                    "resolved_ip": live.get("ip_address") or lamp.get("ip_address") or "",
+                    "error": live.get("error"),
+                }
+            )
+        return {"lamps": enriched, "count": len(enriched), "status": status}
+
     @app.post("/api/lamps")
     def upsert_lamp(body: SmartLampUpsertRequest) -> dict[str, Any]:
-        saved = manager.config_manager.upsert_smart_lamp(
-            name=body.name,
-            device_id=body.device_id,
-            local_key=body.local_key,
-            ip_address=body.ip_address,
-            version=body.version,
-            bulb_type=body.bulb_type,
-            mac=body.mac,
-        )
+        try:
+            saved = manager.config_manager.upsert_smart_lamp(
+                name=body.name,
+                device_id=body.device_id,
+                local_key=body.local_key,
+                ip_address=body.ip_address,
+                version=body.version,
+                bulb_type=body.bulb_type,
+                mac=body.mac,
+                original_device_id=body.original_device_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         status = manager.reload_smart_lamps()
         return {"lamp": saved.to_dict(include_secret=False), "status": status}
+
+    @app.put("/api/lamps/{device_id}")
+    def update_lamp(device_id: str, body: SmartLampUpsertRequest) -> dict[str, Any]:
+        try:
+            saved = manager.config_manager.upsert_smart_lamp(
+                name=body.name,
+                device_id=body.device_id or device_id,
+                local_key=body.local_key,
+                ip_address=body.ip_address,
+                version=body.version,
+                bulb_type=body.bulb_type,
+                mac=body.mac,
+                original_device_id=device_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        status = manager.reload_smart_lamps()
+        return {"lamp": saved.to_dict(include_secret=False), "status": status}
+
+    @app.delete("/api/lamps/{device_id}")
+    def delete_lamp(device_id: str) -> dict[str, Any]:
+        deleted = manager.config_manager.delete_smart_lamp(device_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Lâmpada não encontrada: {device_id}")
+        status = manager.reload_smart_lamps()
+        return {"deleted": True, "device_id": device_id, "status": status}
+
+    @app.post("/api/lamps/test")
+    def test_lamp(body: SmartLampTestRequest) -> dict[str, Any]:
+        stored = manager.config_manager.get_smart_lamp(body.device_id) if body.device_id else None
+        effective_key = body.local_key.strip() or (stored.local_key if stored is not None else "")
+        effective_ip = body.ip_address.strip() or (stored.ip_address if stored is not None else "")
+        effective_ver = body.version if body.version else (stored.version if stored is not None else 3.3)
+        effective_type = body.bulb_type or (stored.bulb_type if stored is not None else "B")
+        return test_lamp_connection(
+            device_id=body.device_id or (stored.device_id if stored is not None else ""),
+            local_key=effective_key,
+            ip_address=effective_ip,
+            version=effective_ver,
+            bulb_type=effective_type,
+            timeout=max(1.0, min(8.0, float(body.timeout))),
+        )
 
     @app.post("/api/lamps/reload")
     def reload_lamps() -> dict[str, Any]:
@@ -554,11 +680,130 @@ def create_app(
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
+    @app.post("/api/lamps/import")
+    def import_lamps_json(body: JsonImportRequest) -> dict[str, Any]:
+        import json as _json
+
+        raw = body.data
+        if raw is None and body.content.strip():
+            try:
+                raw = _json.loads(body.content)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"JSON inválido: {exc}") from exc
+        if raw is None:
+            raise HTTPException(status_code=400, detail="Envie o conteúdo de devices.json em 'content' ou 'data'.")
+
+        entries: list[dict[str, Any]] = []
+        if isinstance(raw, list):
+            entries = [item for item in raw if isinstance(item, dict)]
+        elif isinstance(raw, dict):
+            if isinstance(raw.get("smart_lamps"), list):
+                entries.extend(item for item in raw["smart_lamps"] if isinstance(item, dict))
+            if isinstance(raw.get("devices"), list):
+                entries.extend(item for item in raw["devices"] if isinstance(item, dict))
+            if isinstance(raw.get("smart_lamp"), dict):
+                entries.append(raw["smart_lamp"])
+            if not entries and (raw.get("id") or raw.get("device_id")):
+                entries.append(raw)
+        else:
+            raise HTTPException(status_code=400, detail="Formato de devices.json não reconhecido.")
+
+        imported: list[dict[str, Any]] = []
+        for item in entries:
+            parsed = _parse_wizard_entry(item, source="import")
+            if parsed is None:
+                continue
+            saved = manager.config_manager.upsert_smart_lamp(
+                name=parsed.name,
+                device_id=parsed.device_id,
+                local_key=parsed.local_key,
+                ip_address=parsed.ip_address,
+                version=parsed.version,
+                bulb_type=parsed.bulb_type,
+                mac=parsed.mac,
+            )
+            imported.append(saved.to_dict(include_secret=False))
+
+        if not imported:
+            raise HTTPException(
+                status_code=400,
+                detail="Nenhuma lâmpada válida encontrada no JSON (verifique id/device_id e key/local_key).",
+            )
+
+        status = manager.reload_smart_lamps()
+        return {"imported": len(imported), "lamps": imported, "status": status}
+
+    @app.post("/api/scenes/import")
+    def import_scenes_json(body: JsonImportRequest) -> dict[str, Any]:
+        import json as _json
+
+        raw = body.data
+        if raw is None and body.content.strip():
+            try:
+                raw = _json.loads(body.content)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"JSON inválido: {exc}") from exc
+        if raw is None:
+            raise HTTPException(status_code=400, detail="Envie o conteúdo de scenes_config.json em 'content' ou 'data'.")
+
+        scene_list = raw.get("scenes") if isinstance(raw, dict) else raw
+        if not isinstance(scene_list, list):
+            raise HTTPException(status_code=400, detail="JSON deve conter uma lista de cenas ou o campo 'scenes'.")
+
+        imported_count = 0
+        for item in scene_list:
+            if not isinstance(item, dict):
+                continue
+            if not str(item.get("id") or "").strip():
+                continue
+            manager.upsert_scene(item)
+            imported_count += 1
+
+        if imported_count == 0:
+            raise HTTPException(status_code=400, detail="Nenhuma cena válida encontrada no JSON.")
+
+        return {
+            "imported": imported_count,
+            "scenes": manager.scene_engine.list_scenes(),
+        }
+
     @app.post("/api/lamps/scan")
-    def scan_lamps(max_retry: int = 6) -> dict[str, Any]:
+    def scan_lamps(max_retry: int = 6, apply_ips: bool = False) -> dict[str, Any]:
         try:
             devices = scan_lan_devices(max_retry=max(2, min(15, max_retry)))
-            return {"devices": devices, "count": len(devices)}
+            known = manager.config_manager.list_smart_lamps(include_secret=False)
+            known_by_id = {l["device_id"]: l for l in known}
+            known_by_mac = {l["mac"].lower(): l for l in known if l.get("mac")}
+
+            enriched = []
+            for d in devices:
+                did = str(d.get("device_id") or "").strip()
+                mac = str(d.get("mac") or "").strip().lower()
+                matched = known_by_id.get(did) or (known_by_mac.get(mac) if mac else None)
+                ip_changed = bool(matched and d.get("ip_address") and d["ip_address"] != matched.get("ip_address"))
+                enriched.append(
+                    {
+                        **d,
+                        "matched_lamp_id": matched["device_id"] if matched else None,
+                        "matched_lamp_name": matched["name"] if matched else None,
+                        "current_ip": matched.get("ip_address", "") if matched else "",
+                        "ip_changed": ip_changed,
+                    }
+                )
+
+            applied: list[dict[str, Any]] = []
+            status = None
+            if apply_ips:
+                applied = manager.config_manager.apply_scanned_lamp_ips(devices)
+                if applied:
+                    status = manager.reload_smart_lamps()
+
+            return {
+                "devices": enriched,
+                "count": len(enriched),
+                "applied": applied,
+                "status": status,
+            }
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 

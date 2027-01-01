@@ -22,14 +22,61 @@ const state = {
   scannedLamps: [],
   runningProcesses: [],
   editingSceneId: null,
+  lampModal: null,
+  lampDeleteConfirmId: null,
+  lampTestResults: {},
+  testingLampIds: {},
+  updateCheck: null,
+  updateChecking: false,
+  updateApplying: false,
+  updateApplyResult: null,
   snapshot: {
     providers: {},
     scenes: [],
     active_scene_id: null,
     game_profiles: { auto_mode: false, active_game: null, profiles: [] },
     config: {},
+    platform: null,
+    version: null,
   },
 };
+
+function getPlatformInfo() {
+  return state.snapshot.platform || {
+    mode: "auto",
+    detected: "windows",
+    active: "windows",
+    os_label: "Windows",
+    badge: "Windows",
+    profile_label: "Windows (Completo)",
+    is_frozen: false,
+    visible_tabs: TABS,
+    visible_providers: ["smart_lamp", "tdagger_bora", "dualsense", "rgb_universal", "mvave_chocolate"],
+    hidden_providers: [],
+  };
+}
+
+function isProviderVisible(providerId) {
+  const plat = getPlatformInfo();
+  const list = Array.isArray(plat.visible_providers) ? plat.visible_providers : [];
+  return list.includes(providerId);
+}
+
+function isAnyModalOpen() {
+  return Boolean(state.editingSceneId || state.lampModal || state.lampDeleteConfirmId);
+}
+
+function bindSafeBackdropClose(backdropEl, onClose) {
+  if (!backdropEl) return;
+  let startedOnBackdrop = false;
+  backdropEl.onmousedown = (ev) => {
+    startedOnBackdrop = ev.target === backdropEl;
+  };
+  backdropEl.onclick = (ev) => {
+    if (startedOnBackdrop && ev.target === backdropEl) onClose();
+    startedOnBackdrop = false;
+  };
+}
 
 /* ---------- Utilitários ---------- */
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -165,11 +212,27 @@ function sceneIconSvg(iconName) {
   const map = {
     briefcase: '<path d="M16 20V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/><rect width="20" height="14" x="2" y="6" rx="2"/>',
     moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+    movie: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18M17 3v18M3 7.5h4M3 12h18M3 16.5h4M17 7.5h4M17 16.5h4"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',
     sparkles: '<path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z"/>',
     gamepad: '<line x1="6" x2="10" y1="11" y2="11"/><line x1="8" x2="8" y1="9" y2="13"/><path d="M17.32 5H6.68a4 4 0 0 0-3.98 3.6C2.6 9.4 2 14.5 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.4-1.4A2 2 0 0 1 9.8 16h4.4a2 2 0 0 1 1.4.6L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.5-.6-6.6-.7-7.4A4 4 0 0 0 17.32 5z"/>',
     power: '<path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/>',
   };
   return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${map[iconName] || map.sparkles}</svg>`;
+}
+
+function slugifySceneId(name, existingIds = []) {
+  const base = String(name || "cena")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "") || "cena";
+  const used = new Set(existingIds);
+  if (!used.has(base)) return base;
+  let n = 2;
+  while (used.has(`${base}_${n}`)) n += 1;
+  return `${base}_${n}`;
 }
 
 function computeTriggerZones(effect) {
@@ -195,24 +258,42 @@ function computeTriggerZones(effect) {
 
 /* ---------- Sidebar & Header Sync ---------- */
 function updateChrome() {
-  const idx = Math.max(0, TABS.indexOf(state.tab));
+  const plat = getPlatformInfo();
+  const visibleTabs = Array.isArray(plat.visible_tabs) && plat.visible_tabs.length ? plat.visible_tabs : TABS;
+  if (!visibleTabs.includes(state.tab)) {
+    state.tab = visibleTabs.includes("scenes") ? "scenes" : visibleTabs[0];
+  }
+
+  const badgeEl = $("#brand-platform-badge");
+  if (badgeEl) badgeEl.textContent = plat.badge || "Windows";
+
+  $$(".nav-item").forEach((btn) => {
+    const tabId = btn.dataset.tab;
+    const visible = visibleTabs.includes(tabId);
+    btn.style.display = visible ? "" : "none";
+    btn.classList.toggle("active", visible && tabId === state.tab);
+  });
+
+  const idx = Math.max(0, visibleTabs.indexOf(state.tab));
   const indicator = $("#nav-indicator");
   if (indicator) indicator.style.transform = `translateY(${idx * 39}px)`;
-  $$(".nav-item").forEach((btn) => btn.classList.toggle("active", btn.dataset.tab === state.tab));
 
   const providers = state.snapshot.providers || {};
+  const visibleProviders = Array.isArray(plat.visible_providers)
+    ? plat.visible_providers
+    : ["smart_lamp", "tdagger_bora", "dualsense", "rgb_universal", "mvave_chocolate"];
   let online = 0;
   let total = 0;
   for (const pid of ["smart_lamp", "tdagger_bora", "dualsense", "rgb_universal", "mvave_chocolate"]) {
     const p = providers[pid];
     const dot = $(`#dot-${pid}`);
-    if (p) {
+    if (p && dot) dot.className = `dot ${p.connected ? "online" : ""}`;
+    if (p && visibleProviders.includes(pid)) {
       total += 1;
       if (p.connected) online += 1;
-      if (dot) dot.className = `dot ${p.connected ? "online" : ""}`;
     }
   }
-  $("#summary-online-count").textContent = `${online}/${total || 5} online`;
+  $("#summary-online-count").textContent = `${online}/${total || visibleProviders.length || 1} online`;
   const activeScene = (state.snapshot.scenes || []).find((s) => s.id === state.snapshot.active_scene_id);
   $("#summary-active-scene").textContent = activeScene ? `Cena ativa: ${activeScene.name}` : "Controle manual";
 }
@@ -222,8 +303,10 @@ function renderScenesView() {
   const scenes = (state.snapshot.scenes || []).filter((s) => !s.is_master_off);
   const providers = state.snapshot.providers || {};
   const activeId = state.snapshot.active_scene_id;
+  const plat = getPlatformInfo();
+  const isLinux = plat.active === "linux";
 
-  const deviceCards = [
+  const allDeviceCards = [
     { id: "smart_lamp", label: "Lâmpadas Smart", sub: `${providers.smart_lamp?.state?.connected_count ?? 0}/${providers.smart_lamp?.state?.lamp_count ?? 0} na LAN` },
     { id: "tdagger_bora", label: "T-Dagger Bora RGB", sub: providers.tdagger_bora?.connected ? "USB HID (MI_01)" : "Desconectado" },
     {
@@ -244,13 +327,17 @@ function renderScenesView() {
           : "Desconectado",
     },
   ];
+  const deviceCards = allDeviceCards.filter((d) => isProviderVisible(d.id));
 
   return `
     <div class="page-wrap">
       <div class="page-header">
         <div>
           <h1 class="page-title">Cenas Rápidas</h1>
-          <p class="page-desc">Aplique iluminação, teclado e perfil de gatilhos do DualSense simultaneamente com 1 clique.</p>
+          <p class="page-desc">${isLinux ? "Aplique iluminação e recursos disponíveis no laptop com 1 clique." : "Aplique iluminação, teclado e perfil de gatilhos do DualSense simultaneamente com 1 clique."}</p>
+        </div>
+        <div>
+          <button type="button" class="btn btn-sm btn-brand" id="btn-create-scene">+ Nova Cena</button>
         </div>
       </div>
 
@@ -359,7 +446,23 @@ function getRegisteredLampsForModal() {
 
 function renderSceneEditorModal() {
   if (!state.editingSceneId) return "";
-  const scene = (state.snapshot.scenes || []).find((s) => s.id === state.editingSceneId);
+  const isNewScene = state.editingSceneId === "__new__";
+  const scene = isNewScene
+    ? {
+        id: "",
+        name: "",
+        description: "",
+        icon: "sparkles",
+        accent: "#3291ff",
+        is_master_off: false,
+        actions: {
+          smart_lamp: { enabled: true, power: true, mode: "white", brightness: 750, colour_temp: 500 },
+          tdagger_bora: { enabled: isProviderVisible("tdagger_bora"), power: true, mode: "normalmente_ligado", color: "#3291ff", colorful: false, brightness: 80 },
+          rgb_universal: { enabled: isProviderVisible("rgb_universal"), power: true, mode: "Full Lighted", color: "#3291ff", brightness: 80 },
+          dualsense: { enabled: isProviderVisible("dualsense"), preset: "off", lightbar: "#3291ff", player_led: true, mic_led: "off" },
+        },
+      }
+    : (state.snapshot.scenes || []).find((s) => s.id === state.editingSceneId);
   if (!scene) return "";
 
   const actions = scene.actions || {};
@@ -412,11 +515,11 @@ function renderSceneEditorModal() {
     : BORA_FALLBACK_MODES;
 
   return `
-    <div id="scene-editor-backdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Editar Cena">
+    <div id="scene-editor-backdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="${isNewScene ? "Nova Cena" : "Editar Cena"}">
       <form id="form-scene-editor" class="modal-dialog">
         <div class="modal-header">
           <div>
-            <div class="card-title">Editar Cena: ${esc(scene.name)}</div>
+            <div class="card-title">${isNewScene ? "Criar Nova Cena" : `Editar Cena: ${esc(scene.name)}`}</div>
             <div class="card-subtitle">Salvo em <span class="mono">scenes_config.json</span> · Desmarque <strong>Incluir na cena</strong> para manter o dispositivo como está.</div>
           </div>
           <button type="button" id="btn-close-scene-modal" class="btn btn-sm">Fechar</button>
@@ -426,11 +529,28 @@ function renderSceneEditorModal() {
           <div class="grid-2">
             <div class="field">
               <label class="field-label">Nome da Cena</label>
-              <input id="ed-scene-name" type="text" value="${esc(scene.name)}" required />
+              <input id="ed-scene-name" type="text" value="${esc(scene.name)}" placeholder="Ex.: Leitura / Cinema" required />
             </div>
             <div class="field">
               <label class="field-label">Descrição</label>
-              <input id="ed-scene-desc" type="text" value="${esc(scene.description || "")}" />
+              <input id="ed-scene-desc" type="text" value="${esc(scene.description || "")}" placeholder="Resumo opcional da cena" />
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label class="field-label">Ícone</label>
+              <select id="ed-scene-icon">
+                <option value="sparkles" ${(scene.icon || "sparkles") === "sparkles" ? "selected" : ""}>Brilho / RGB</option>
+                <option value="briefcase" ${scene.icon === "briefcase" ? "selected" : ""}>Trabalho / Foco</option>
+                <option value="moon" ${scene.icon === "moon" ? "selected" : ""}>Noturno / Conforto</option>
+                <option value="movie" ${scene.icon === "movie" ? "selected" : ""}>Filme / Relax</option>
+                <option value="gamepad" ${scene.icon === "gamepad" ? "selected" : ""}>Jogo</option>
+                <option value="sun" ${scene.icon === "sun" ? "selected" : ""}>Dia / Claro</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="field-label">Cor de Destaque</label>
+              <div class="color-input-wrap" style="width:100%"><input id="ed-scene-accent" type="color" value="${esc(scene.accent || "#3291ff")}" /></div>
             </div>
           </div>
 
@@ -518,7 +638,7 @@ function renderSceneEditorModal() {
             </div>
           </div>
 
-          <div class="modal-section ${boraEnabled ? "" : "is-ignored"}" id="ed-section-bora">
+          <div class="modal-section ${boraEnabled ? "" : "is-ignored"}" id="ed-section-bora" style="${isProviderVisible("tdagger_bora") ? "" : "display:none"}">
             <div class="modal-section-head">
               <div style="display:inline-flex;align-items:center;gap:8px">
                 <span>T-Dagger Bora RGB</span>
@@ -548,7 +668,7 @@ function renderSceneEditorModal() {
             </div>
           </div>
 
-          <div class="modal-section ${rgbEnabled ? "" : "is-ignored"}" id="ed-section-rgb">
+          <div class="modal-section ${rgbEnabled ? "" : "is-ignored"}" id="ed-section-rgb" style="${isProviderVisible("rgb_universal") ? "" : "display:none"}">
             <div class="modal-section-head">
               <div style="display:inline-flex;align-items:center;gap:8px">
                 <span>Periféricos OpenRGB</span>
@@ -577,7 +697,7 @@ function renderSceneEditorModal() {
             </div>
           </div>
 
-          <div class="modal-section ${dsEnabled ? "" : "is-ignored"}" id="ed-section-ds">
+          <div class="modal-section ${dsEnabled ? "" : "is-ignored"}" id="ed-section-ds" style="${isProviderVisible("dualsense") ? "" : "display:none"}">
             <div class="modal-section-head">
               <div style="display:inline-flex;align-items:center;gap:8px">
                 <span>Sony DualSense</span>
@@ -631,9 +751,14 @@ function renderSceneEditorModal() {
           </div>
         </div>
 
-        <div class="modal-footer">
-          <button type="button" id="btn-cancel-scene-modal" class="btn">Cancelar</button>
-          <button type="submit" class="btn btn-brand">Salvar Alterações</button>
+        <div class="modal-footer" style="justify-content:space-between">
+          <div>
+            ${!isNewScene && !scene.is_master_off ? `<button type="button" id="btn-delete-scene-modal" class="btn btn-danger">Excluir Cena</button>` : ""}
+          </div>
+          <div style="display:flex;gap:10px">
+            <button type="button" id="btn-cancel-scene-modal" class="btn">Cancelar</button>
+            <button type="submit" class="btn btn-brand">${isNewScene ? "Criar Cena" : "Salvar Alterações"}</button>
+          </div>
         </div>
       </form>
     </div>
@@ -662,7 +787,8 @@ function renderSmartLampView() {
           <p class="page-desc">Controle local via Tuya LAN com descoberta automática de IP — pronto para 1 ou múltiplas lâmpadas.</p>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn btn-sm btn-brand" id="btn-sync-tuya-cloud" title="Busca novas chaves locais na Tuya Cloud (tinytuya.json) e IPs na LAN após reset de lâmpada">Sincronizar Chaves Tuya</button>
+          <button class="btn btn-sm btn-brand" id="btn-open-add-lamp">+ Nova Lâmpada</button>
+          <button class="btn btn-sm" id="btn-sync-tuya-cloud" title="Busca novas chaves locais na Tuya Cloud (tinytuya.json) e IPs na LAN após reset de lâmpada">Sincronizar Chaves Tuya</button>
           <button class="btn btn-sm" id="btn-reload-lamps">Recarregar devices.json</button>
           <button class="btn btn-sm" id="btn-reconnect-lamp">Reconectar</button>
         </div>
@@ -764,6 +890,7 @@ function renderSmartLampView() {
         </div>
       </div>
     </div>
+    ${renderLampModals()}
   `;
 }
 
@@ -1624,28 +1751,285 @@ function renderMidiView() {
   `;
 }
 
+function getConfiguredLampsForUi() {
+  const cfgLamps = state.snapshot.config?.smart_lamps || [];
+  const liveLamps = state.snapshot.providers.smart_lamp?.state?.lamps || [];
+  const liveById = new Map(liveLamps.map((l) => [l.device_id, l]));
+  const merged = new Map();
+
+  for (const cfg of cfgLamps) {
+    const live = liveById.get(cfg.device_id) || {};
+    const displayIp = live.connected
+      ? (live.ip_address || cfg.ip_address || "")
+      : (cfg.ip_address || live.ip_address || "");
+    merged.set(cfg.device_id, {
+      device_id: cfg.device_id,
+      name: cfg.name || live.name || cfg.device_id,
+      ip_address: displayIp,
+      configured_ip: cfg.ip_address || "",
+      version: String(cfg.version ?? live.version ?? "3.3"),
+      bulb_type: String(cfg.bulb_type || live.bulb_type || "B").toUpperCase(),
+      mac: cfg.mac || "",
+      connected: Boolean(live.connected),
+      error: live.error || null,
+    });
+  }
+  for (const live of liveLamps) {
+    if (!merged.has(live.device_id)) {
+      merged.set(live.device_id, {
+        device_id: live.device_id,
+        name: live.name || live.device_id,
+        ip_address: live.ip_address || "",
+        configured_ip: live.configured_ip || live.ip_address || "",
+        version: String(live.version ?? "3.3"),
+        bulb_type: String(live.bulb_type || "B").toUpperCase(),
+        mac: "",
+        connected: Boolean(live.connected),
+        error: live.error || null,
+      });
+    }
+  }
+  return [...merged.values()];
+}
+
+function openLampModal(mode = "create", initial = {}) {
+  state.lampModal = {
+    mode,
+    original_device_id: mode === "edit" ? (initial.device_id || null) : null,
+    name: initial.name || "",
+    device_id: initial.device_id || "",
+    ip_address: initial.configured_ip || initial.ip_address || "",
+    local_key: initial.local_key || "",
+    version: String(initial.version || "3.3"),
+    bulb_type: String(initial.bulb_type || "B").toUpperCase(),
+    mac: initial.mac || "",
+    showKey: false,
+    testing: false,
+    scanning: false,
+    feedback: null,
+  };
+  renderMain();
+}
+
+function renderLampModals() {
+  let html = "";
+  const m = state.lampModal;
+  if (m) {
+    const isEdit = m.mode === "edit";
+    const verNorm = m.version.startsWith("3.5") ? "3.5" : m.version.startsWith("3.4") ? "3.4" : "3.3";
+    html += `
+      <div id="lamp-modal-backdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="${isEdit ? "Editar Lâmpada Smart" : "Adicionar Lâmpada Smart"}">
+        <form id="form-lamp-modal" class="modal-dialog" style="max-width:560px">
+          <div class="modal-header">
+            <div>
+              <div class="card-title">${isEdit ? `Editar Lâmpada: ${esc(m.name || m.device_id)}` : "Adicionar Nova Lâmpada Tuya"}</div>
+              <div class="card-subtitle">Salvo diretamente em <span class="mono">devices.json</span> com recarregamento imediato.</div>
+            </div>
+            <button type="button" id="btn-close-lamp-modal" class="btn btn-sm">Fechar</button>
+          </div>
+
+          <div class="modal-body">
+            <div class="grid-2">
+              <div class="field">
+                <label class="field-label">Nome</label>
+                <input id="lm-name" type="text" value="${esc(m.name)}" placeholder="Ex.: Quarto - Lâmpada" required />
+              </div>
+              <div class="field">
+                <label class="field-label">Device ID</label>
+                <input id="lm-id" type="text" value="${esc(m.device_id)}" placeholder="ID Tuya (ex: eb1234...)" required />
+              </div>
+            </div>
+
+            <div class="field">
+              <label class="field-label">Endereço IP local (TCP 6668)</label>
+              <div class="input-action-row">
+                <input id="lm-ip" type="text" value="${esc(m.ip_address)}" placeholder="Ex.: 192.168.1.50 (ou vazio p/ Auto-IP)" />
+                <button type="button" id="btn-lm-scan-udp" class="btn btn-sm" ${m.scanning ? "disabled" : ""}>
+                  ${m.scanning ? "Buscando…" : "Buscar na rede (UDP)"}
+                </button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label class="field-label">Local Key ${isEdit ? "(opcional ao editar — deixe vazio para manter a atual)" : "(16 caracteres)"}</label>
+              <div class="input-action-row">
+                <input id="lm-key" type="${m.showKey ? "text" : "password"}" value="${esc(m.local_key)}" placeholder="${isEdit ? "Manter Local Key atual" : "Chave local Tuya (16 chars)"}" ${isEdit ? "" : "required"} />
+                <button type="button" id="btn-lm-toggle-key" class="btn btn-sm">${m.showKey ? "Ocultar" : "Mostrar"}</button>
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="field">
+                <label class="field-label">Versão do Protocolo Tuya</label>
+                <select id="lm-ver">
+                  <option value="3.3" ${verNorm === "3.3" ? "selected" : ""}>v3.3</option>
+                  <option value="3.4" ${verNorm === "3.4" ? "selected" : ""}>v3.4</option>
+                  <option value="3.5" ${verNorm === "3.5" ? "selected" : ""}>v3.5</option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="field-label">Tipo de Lâmpada (DPs)</label>
+                <select id="lm-type">
+                  <option value="B" ${m.bulb_type === "B" ? "selected" : ""}>Tipo B (DPs 20–25 · Padrão)</option>
+                  <option value="A" ${m.bulb_type === "A" ? "selected" : ""}>Tipo A (DPs 1–5 · Legado)</option>
+                  <option value="C" ${m.bulb_type === "C" ? "selected" : ""}>Tipo C (Branca / Dimmer)</option>
+                </select>
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+              <button type="button" id="btn-lm-test" class="btn btn-sm" ${m.testing ? "disabled" : ""}>
+                ${m.testing ? "Testando TCP 6668…" : "Testar conexão (TCP 6668)"}
+              </button>
+              ${m.feedback ? `<span class="lamp-test-pill ${m.feedback.ok ? "ok" : "err"}">${esc(m.feedback.text)}</span>` : ""}
+            </div>
+          </div>
+
+          <div class="modal-footer">
+            <button type="button" id="btn-cancel-lamp-modal" class="btn">Cancelar</button>
+            <button type="submit" class="btn btn-brand">Salvar Lâmpada</button>
+          </div>
+        </form>
+      </div>
+    `;
+  }
+
+  if (state.lampDeleteConfirmId) {
+    const target = getConfiguredLampsForUi().find((l) => l.device_id === state.lampDeleteConfirmId);
+    const label = target ? `${target.name} (${target.device_id})` : state.lampDeleteConfirmId;
+    html += `
+      <div id="lamp-delete-backdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Remover Lâmpada">
+        <div class="modal-dialog" style="max-width:440px">
+          <div class="modal-header">
+            <div class="card-title">Remover lâmpada?</div>
+          </div>
+          <div class="modal-body">
+            <p style="margin:0;color:var(--muted-fg);font-size:13.5px">
+              Tem certeza que deseja remover <strong style="color:var(--fg)">${esc(label)}</strong> do <span class="mono">devices.json</span>?
+            </p>
+          </div>
+          <div class="modal-footer">
+            <button type="button" id="btn-cancel-delete-lamp" class="btn">Cancelar</button>
+            <button type="button" id="btn-confirm-delete-lamp" class="btn btn-danger">Remover</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  return html;
+}
+
 function renderSettingsView() {
   const cfg = state.snapshot.config || {};
   const minToTray = cfg.app?.minimize_to_tray !== false;
   const openrgbHost = cfg.rgb_universal?.openrgb_host || "127.0.0.1";
   const openrgbPort = cfg.rgb_universal?.openrgb_port || 6742;
+  const lamps = getConfiguredLampsForUi();
+  const changedScans = state.scannedLamps.filter((d) => d.matched_lamp_id && d.ip_changed);
+  const newScans = state.scannedLamps.filter((d) => !d.matched_lamp_id);
+
+  const plat = getPlatformInfo();
+  const ver = state.snapshot.version || {};
+  const upd = state.updateCheck;
+  const applyRes = state.updateApplyResult;
+  const currentCommit = (applyRes?.current_commit || upd?.current_commit || ver.current_commit || "desconhecido");
+  const currentBranch = (upd?.current_branch || ver.current_branch || "main");
+  const isWindowsHost = plat.detected === "windows";
+  const hiddenCount = (plat.hidden_providers || []).length;
 
   return `
     <div class="page-wrap">
       <div class="page-header">
         <div>
           <h1 class="page-title">Configurações</h1>
-          <p class="page-desc">Inicialização com o Windows, bandeja do sistema e cadastro de lâmpadas Tuya LAN.</p>
+          <p class="page-desc">Perfil de plataforma (${esc(plat.badge)}), atualizações, bandeja do sistema e gerenciamento de lâmpadas Tuya LAN.</p>
         </div>
       </div>
 
       <div class="card">
-        <div class="card-header"><div class="card-title">Sistema & Bandeja do Windows</div></div>
+        <div class="card-header">
+          <div>
+            <div class="card-title">Perfil de Plataforma</div>
+            <div class="card-subtitle">
+              Detectado: <strong style="color:var(--fg)">${esc(plat.os_label)}</strong> ·
+              Ativo: <strong style="color:var(--fg)">${esc(plat.profile_label)}</strong>
+              ${hiddenCount ? ` · ${hiddenCount} módulo(s) Windows oculto(s)` : ""}
+            </div>
+          </div>
+        </div>
+        <div class="stack">
+          <div class="segmented" id="platform-profile-selector">
+            <button type="button" class="seg-btn ${plat.mode === "auto" ? "active" : ""}" data-platform-mode="auto">Automático</button>
+            <button type="button" class="seg-btn ${plat.mode === "windows" ? "active" : ""}" data-platform-mode="windows">Windows (Completo)</button>
+            <button type="button" class="seg-btn ${plat.mode === "linux" ? "active" : ""}" data-platform-mode="linux">Laptop (Arch Linux / Enxuto)</button>
+          </div>
+          <div style="font-size:12px;color:var(--muted-fg)">
+            No perfil <strong>Laptop (Arch Linux / Enxuto)</strong>, ficam visíveis <strong>Cenas Rápidas</strong>, <strong>Lâmpadas Smart</strong>, <strong>DualSense</strong> (via hidapi), <strong>M-Vave Chocolate</strong> e <strong>Configurações</strong>, ocultando apenas o teclado <strong>T-Dagger Bora</strong> do PC e o <strong>OpenRGB</strong> quando inativo.
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Atualizações</div>
+            <div class="card-subtitle">
+              Versão/Commit atual: <span class="mono" style="color:var(--fg)">${esc(currentCommit)}</span>
+              (<span class="mono">${esc(currentBranch)}</span>) · Plataforma: <strong style="color:var(--fg)">${esc(plat.badge)}</strong>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn btn-sm" id="btn-reload-ui">Recarregar interface</button>
+            <button type="button" class="btn btn-sm" id="btn-check-update" ${state.updateChecking ? "disabled" : ""}>
+              ${state.updateChecking ? "Verificando…" : "Buscar atualização"}
+            </button>
+            ${(upd?.status === "update_available" || ver.can_auto_update) ? `
+              <button type="button" class="btn btn-sm btn-brand" id="btn-apply-update" ${state.updateApplying ? "disabled" : ""}>
+                ${state.updateApplying ? "Atualizando…" : "Atualizar agora"}
+              </button>
+            ` : ""}
+          </div>
+        </div>
+
+        ${upd ? `
+          <div class="update-status-box ${upd.status === "up_to_date" ? "ok" : upd.status === "update_available" ? "available" : "err"}">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <strong>
+                ${upd.status === "up_to_date" ? "Atualizado" : upd.status === "update_available" ? "Nova atualização disponível" : "Erro ao verificar"}
+              </strong>
+              ${upd.latest_commit ? `<span class="mono" style="font-size:11.5px;opacity:.85">remoto: ${esc(upd.latest_commit)} (${esc(upd.source || "git")})</span>` : ""}
+            </div>
+            <div style="color:var(--muted-fg);font-size:12.5px">${esc(upd.message || upd.error || "")}</div>
+            ${upd.latest_message && upd.status === "update_available" ? `
+              <div class="mono" style="font-size:11.5px;color:var(--fg)">Último commit: ${esc(upd.latest_commit)} — ${esc(upd.latest_message)}</div>
+            ` : ""}
+          </div>
+        ` : ""}
+
+        ${applyRes ? `
+          <div class="update-status-box ${applyRes.ok ? "ok" : "err"}" style="margin-top:10px">
+            <strong>${applyRes.ok ? (applyRes.needs_restart ? "Atualização concluída — reinicie o app" : "Repositório já atualizado") : "Ação manual necessária"}</strong>
+            <div style="color:var(--muted-fg);font-size:12.5px">${esc(applyRes.message || "")}</div>
+            ${applyRes.error ? `<div class="mono" style="font-size:11.5px;color:#fca5a5">${esc(applyRes.error)}</div>` : ""}
+            ${applyRes.repo_url && applyRes.manual_required ? `
+              <div><a href="${esc(applyRes.repo_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm">Abrir GitHub (Igor182/setup-hub)</a></div>
+            ` : ""}
+          </div>
+        ` : ""}
+      </div>
+
+      <div class="card">
+        <div class="card-header"><div class="card-title">Sistema & Bandeja</div></div>
         <div class="stack">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
             <div>
-              <div style="font-weight:500">Iniciar junto com o Windows</div>
-              <div style="font-size:12px;color:var(--muted-fg)">Inicia minimizado na bandeja do sistema via Registro (<span class="mono">HKCU\\...\\Run</span>).</div>
+              <div style="font-weight:500">${isWindowsHost ? "Iniciar junto com o Windows" : "Iniciar junto com o sistema"}</div>
+              <div style="font-size:12px;color:var(--muted-fg)">
+                ${isWindowsHost
+                  ? 'Inicia minimizado na bandeja do sistema via Registro (<span class="mono">HKCU\\...\\Run</span>).'
+                  : 'Inicia minimizado na bandeja do sistema via XDG Autostart (<span class="mono">~/.config/autostart/SetupHub.desktop</span>).'}
+              </div>
             </div>
             <button id="set-autostart-switch" class="switch ${state.autostart ? "checked" : ""}" role="switch" aria-checked="${state.autostart}">
               <span class="switch-thumb"></span>
@@ -1667,46 +2051,105 @@ function renderSettingsView() {
       <div class="card">
         <div class="card-header">
           <div>
-            <div class="card-title">Adicionar / Atualizar Lâmpada Smart (Tuya LAN)</div>
-            <div class="card-subtitle">Salvo localmente em <span class="mono">config/devices.json</span> (protegido no .gitignore). Você também pode editar <span class="mono">devices.json</span> na raiz.</div>
+            <div class="card-title">Gerenciar Lâmpadas Smart (Tuya LAN)</div>
+            <div class="card-subtitle">Persistido diretamente em <span class="mono">devices.json</span> (ignorado no git) com recarregamento instantâneo.</div>
           </div>
-          <button class="btn btn-sm" id="btn-scan-lan">Escanear LAN</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn btn-sm" id="btn-import-devices-json">Importar devices.json</button>
+            <button type="button" class="btn btn-sm" id="btn-import-scenes-json">Importar scenes.json</button>
+            <button type="button" class="btn btn-sm" id="btn-scan-lan">Buscar na rede (UDP)</button>
+            <button type="button" class="btn btn-sm btn-brand" id="btn-open-add-lamp">+ Nova Lâmpada</button>
+          </div>
         </div>
+        <input id="inp-import-devices-json" type="file" accept=".json,application/json" style="display:none" />
+        <input id="inp-import-scenes-json" type="file" accept=".json,application/json" style="display:none" />
 
-        ${state.scannedLamps.length ? `
-          <div class="pill-bar">
-            ${state.scannedLamps.map((d, i) => `
-              <button class="pill-btn" data-fill-scan="${i}">
-                <span class="dot brand"></span>
-                <span class="mono">${esc(d.ip_address)}</span> · ${esc(d.device_id.slice(0, 8))}… (v${esc(d.version)})
-              </button>
-            `).join("")}
-          </div>
-        ` : ""}
+        <div class="stack">
+          ${changedScans.length ? `
+            <div class="stack" style="gap:8px">
+              ${changedScans.map((d) => `
+                <div class="lamp-ip-alert">
+                  <div>
+                    <strong>IP alterado detectado:</strong> ${esc(d.matched_lamp_name)} ·
+                    <span class="mono">${esc(d.current_ip || "sem IP")} → ${esc(d.ip_address)}</span> (v${esc(d.version)})
+                  </div>
+                  <button class="btn btn-sm btn-brand" data-apply-scan-ip="${esc(d.matched_lamp_id)}" data-scan-ip="${esc(d.ip_address)}" data-scan-ver="${esc(d.version)}" data-scan-mac="${esc(d.mac || "")}">
+                    Aplicar novo IP
+                  </button>
+                </div>
+              `).join("")}
+            </div>
+          ` : ""}
 
-        <form id="form-add-lamp" class="stack">
-          <div class="grid-2">
-            <div class="field"><label class="field-label">Nome</label><input id="inp-lamp-name" type="text" placeholder="Ex.: Luminária Mesa" required /></div>
-            <div class="field"><label class="field-label">Device ID</label><input id="inp-lamp-id" type="text" placeholder="ID Tuya" required /></div>
-          </div>
-          <div class="grid-3">
-            <div class="field"><label class="field-label">Local Key</label><input id="inp-lamp-key" type="password" placeholder="Chave local Tuya" required /></div>
-            <div class="field"><label class="field-label">IP (opcional — Auto)</label><input id="inp-lamp-ip" type="text" placeholder="Deixe vazio p/ Auto-IP" /></div>
-            <div class="field"><label class="field-label">Versão</label><input id="inp-lamp-ver" type="text" value="3.3" /></div>
-          </div>
-          <div><button type="submit" class="btn btn-primary">Salvar Lâmpada e Recarregar</button></div>
-        </form>
+          ${newScans.length ? `
+            <div>
+              <div style="font-size:12px;color:var(--muted-fg);margin-bottom:6px">Novos dispositivos encontrados via UDP (6666/6667):</div>
+              <div class="pill-bar" style="margin-bottom:0">
+                ${newScans.map((d) => `
+                  <button class="pill-btn" data-add-from-scan="${esc(d.device_id)}" data-scan-ip="${esc(d.ip_address)}" data-scan-ver="${esc(d.version)}" data-scan-mac="${esc(d.mac || "")}">
+                    <span class="dot brand"></span>
+                    <span class="mono">${esc(d.ip_address)}</span> · ${esc(d.device_id.slice(0, 10))}… (v${esc(d.version)}) · <strong>Cadastrar</strong>
+                  </button>
+                `).join("")}
+              </div>
+            </div>
+          ` : ""}
+
+          ${lamps.length ? `
+            <div class="lamp-mgmt-list">
+              ${lamps.map((l) => {
+                const tr = state.lampTestResults[l.device_id];
+                const isTesting = Boolean(state.testingLampIds[l.device_id]);
+                return `
+                  <div class="lamp-mgmt-row">
+                    <div class="lamp-mgmt-info">
+                      <div class="lamp-mgmt-title">
+                        <span class="dot ${l.connected ? "online" : "warning"}"></span>
+                        <span>${esc(l.name)}</span>
+                        <span class="mono" style="font-size:11px;color:var(--muted-fg)">v${esc(l.version)} · Tipo ${esc(l.bulb_type)}</span>
+                      </div>
+                      <div class="lamp-mgmt-meta mono">
+                        ID: ${esc(l.device_id)} · IP: ${esc(l.ip_address || "Auto (UDP)")}
+                      </div>
+                      ${tr ? `
+                        <div style="margin-top:4px">
+                          <span class="lamp-test-pill ${tr.ok ? "ok" : "err"}">
+                            ${tr.ok ? `TCP 6668 OK · ${tr.latency_ms} ms` : esc(tr.error || "Falha TCP 6668")}
+                          </span>
+                        </div>
+                      ` : (l.error ? `<div style="font-size:11.5px;color:#fca5a5;margin-top:2px">${esc(l.error)}</div>` : "")}
+                    </div>
+                    <div class="lamp-mgmt-actions">
+                      <button class="btn btn-sm" data-test-lamp="${esc(l.device_id)}" ${isTesting ? "disabled" : ""}>
+                        ${isTesting ? "Testando…" : "Testar"}
+                      </button>
+                      <button class="btn btn-sm" data-edit-lamp="${esc(l.device_id)}">Editar</button>
+                      <button class="btn btn-sm btn-danger" data-delete-lamp="${esc(l.device_id)}">Remover</button>
+                    </div>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          ` : `
+            <div class="hint-box">
+              Nenhuma lâmpada cadastrada ainda. Clique em <strong>+ Nova Lâmpada</strong> ou em <strong>Buscar na rede (UDP)</strong>.
+            </div>
+          `}
+        </div>
       </div>
 
-      <div class="card">
-        <div class="card-header"><div class="card-title">OpenRGB SDK Server</div></div>
-        <form id="form-openrgb" class="grid-3" style="align-items:end">
-          <div class="field"><label class="field-label">Host</label><input id="inp-rgb-host" type="text" value="${esc(openrgbHost)}" /></div>
-          <div class="field"><label class="field-label">Porta</label><input id="inp-rgb-port" type="number" value="${esc(openrgbPort)}" /></div>
-          <div><button type="submit" class="btn">Salvar Endereço</button></div>
-        </form>
-      </div>
+      ${isProviderVisible("rgb_universal") ? `
+        <div class="card">
+          <div class="card-header"><div class="card-title">OpenRGB SDK Server</div></div>
+          <form id="form-openrgb" class="grid-3" style="align-items:end">
+            <div class="field"><label class="field-label">Host</label><input id="inp-rgb-host" type="text" value="${esc(openrgbHost)}" /></div>
+            <div class="field"><label class="field-label">Porta</label><input id="inp-rgb-port" type="number" value="${esc(openrgbPort)}" /></div>
+            <div><button type="submit" class="btn">Salvar Endereço</button></div>
+          </form>
+        </div>
+      ` : ""}
     </div>
+    ${renderLampModals()}
   `;
 }
 
@@ -1741,6 +2184,13 @@ function bindViewEvents() {
       }
     };
   });
+  const createSceneBtn = $("#btn-create-scene");
+  if (createSceneBtn) {
+    createSceneBtn.onclick = () => {
+      state.editingSceneId = "__new__";
+      renderMain();
+    };
+  }
   $$("[data-edit-scene]").forEach((btn) => {
     btn.onclick = (ev) => {
       ev.stopPropagation();
@@ -1757,9 +2207,28 @@ function bindViewEvents() {
   const backdrop = $("#scene-editor-backdrop");
   if (closeBtn) closeBtn.onclick = closeModal;
   if (cancelBtn) cancelBtn.onclick = closeModal;
-  if (backdrop) {
-    backdrop.onclick = (ev) => {
-      if (ev.target === backdrop) closeModal();
+  bindSafeBackdropClose(backdrop, closeModal);
+  const deleteSceneBtn = $("#btn-delete-scene-modal");
+  if (deleteSceneBtn) {
+    deleteSceneBtn.onclick = async () => {
+      if (deleteSceneBtn.dataset.armed !== "1") {
+        deleteSceneBtn.dataset.armed = "1";
+        deleteSceneBtn.textContent = "Confirmar exclusão?";
+        return;
+      }
+      const targetId = state.editingSceneId;
+      if (!targetId || targetId === "__new__") return;
+      deleteSceneBtn.disabled = true;
+      try {
+        await client.deleteScene(targetId);
+        state.editingSceneId = null;
+        state.snapshot = await client.fetchState(false);
+        renderMain();
+        toast("Cena excluída de scenes_config.json!", "success");
+      } catch (err) {
+        toast(`Erro ao excluir cena: ${err.message}`, "error");
+        deleteSceneBtn.disabled = false;
+      }
     };
   }
   const formSceneEd = $("#form-scene-editor");
@@ -1810,14 +2279,21 @@ function bindViewEvents() {
 
     formSceneEd.onsubmit = async (ev) => {
       ev.preventDefault();
-      const orig = (state.snapshot.scenes || []).find((s) => s.id === state.editingSceneId);
-      if (!orig) return;
+      const isNewScene = state.editingSceneId === "__new__";
+      const allScenes = state.snapshot.scenes || [];
+      const orig = isNewScene ? null : allScenes.find((s) => s.id === state.editingSceneId);
+      if (!isNewScene && !orig) return;
+
+      const sceneName = $("#ed-scene-name").value.trim() || orig?.name || "Nova Cena";
+      const sceneId = isNewScene
+        ? slugifySceneId(sceneName, allScenes.map((s) => s.id))
+        : orig.id;
 
       const lampsBlockEnabled = $("#ed-lamps-enabled")?.checked !== false;
       const lampCards = $$("[data-ed-lamp-card]", formSceneEd);
       let smartLampAction;
       if (lampCards.length) {
-        const existingPerLamp = orig.actions?.smart_lamp?.lamps && typeof orig.actions.smart_lamp.lamps === "object"
+        const existingPerLamp = orig?.actions?.smart_lamp?.lamps && typeof orig.actions.smart_lamp.lamps === "object"
           ? { ...orig.actions.smart_lamp.lamps }
           : {};
         for (const card of lampCards) {
@@ -1849,9 +2325,13 @@ function bindViewEvents() {
       const dsEnabled = $("#ed-ds-enabled")?.checked !== false;
 
       const updatedScene = {
-        ...orig,
-        name: $("#ed-scene-name").value.trim() || orig.name,
+        ...(orig || {}),
+        id: sceneId,
+        name: sceneName,
         description: $("#ed-scene-desc").value.trim(),
+        icon: $("#ed-scene-icon")?.value || orig?.icon || "sparkles",
+        accent: $("#ed-scene-accent")?.value || orig?.accent || "#3291ff",
+        is_master_off: Boolean(orig?.is_master_off),
         actions: {
           smart_lamp: smartLampAction,
           tdagger_bora: {
@@ -1881,11 +2361,20 @@ function bindViewEvents() {
       };
 
       try {
-        await client.updateScene(orig.id, updatedScene);
+        if (isNewScene) {
+          await client.createScene(updatedScene);
+        } else {
+          await client.updateScene(orig.id, updatedScene);
+        }
         state.editingSceneId = null;
         state.snapshot = await client.fetchState(false);
         renderMain();
-        toast(`Cena "${updatedScene.name}" salva em scenes_config.json!`, "success");
+        toast(
+          isNewScene
+            ? `Cena "${updatedScene.name}" criada em scenes_config.json!`
+            : `Cena "${updatedScene.name}" salva em scenes_config.json!`,
+          "success",
+        );
       } catch (err) {
         toast(`Erro ao salvar cena: ${err.message}`, "error");
       }
@@ -2577,6 +3066,82 @@ function bindViewEvents() {
     };
   }
 
+  // Settings — Perfil de Plataforma
+  $$("[data-platform-mode]").forEach((btn) => {
+    btn.onclick = async () => {
+      const mode = btn.dataset.platformMode;
+      if (!mode) return;
+      try {
+        const res = await client.setPlatformProfile(mode);
+        if (res.snapshot) {
+          state.snapshot = res.snapshot;
+        } else if (res.platform) {
+          state.snapshot.platform = res.platform;
+        }
+        renderMain();
+        toast(`Perfil alterado para: ${getPlatformInfo().profile_label}`, "success");
+      } catch (err) {
+        toast(`Erro ao alterar perfil: ${err.message}`, "error");
+      }
+    };
+  });
+
+  // Settings — Atualizações
+  const btnReloadUi = $("#btn-reload-ui");
+  if (btnReloadUi) {
+    btnReloadUi.onclick = () => {
+      window.location.reload();
+    };
+  }
+  const btnCheckUpdate = $("#btn-check-update");
+  if (btnCheckUpdate) {
+    btnCheckUpdate.onclick = async () => {
+      state.updateChecking = true;
+      state.updateApplyResult = null;
+      renderMain();
+      try {
+        const res = await client.checkForUpdates();
+        state.updateCheck = res;
+        if (res.status === "up_to_date") toast("Setup Hub já está atualizado!", "success");
+        else if (res.status === "update_available") toast(`Nova atualização disponível (${res.latest_commit})!`, "info");
+        else toast(res.message || "Erro ao verificar atualização.", "error");
+      } catch (err) {
+        state.updateCheck = { status: "error", message: `Erro ao verificar atualizações: ${err.message}`, error: err.message };
+        toast(`Erro ao verificar atualização: ${err.message}`, "error");
+      } finally {
+        state.updateChecking = false;
+        renderMain();
+      }
+    };
+  }
+
+  const btnApplyUpdate = $("#btn-apply-update");
+  if (btnApplyUpdate) {
+    btnApplyUpdate.onclick = async () => {
+      state.updateApplying = true;
+      renderMain();
+      try {
+        const res = await client.applyUpdate();
+        state.updateApplyResult = res;
+        if (res.ok && res.updated) {
+          if (state.snapshot.version) state.snapshot.version.current_commit = res.current_commit;
+          state.updateCheck = { ...(state.updateCheck || {}), status: "up_to_date", current_commit: res.current_commit, message: res.message };
+          toast("Atualizado com sucesso! Reinicie o app.", "success");
+        } else if (res.ok) {
+          toast(res.message || "Repositório já atualizado.", "success");
+        } else {
+          toast(res.message || "Não foi possível atualizar automaticamente.", "error");
+        }
+      } catch (err) {
+        state.updateApplyResult = { ok: false, message: `Erro ao aplicar atualização: ${err.message}`, error: err.message };
+        toast(`Erro ao atualizar: ${err.message}`, "error");
+      } finally {
+        state.updateApplying = false;
+        renderMain();
+      }
+    };
+  }
+
   // Settings
   const autoSw = $("#set-autostart-switch");
   if (autoSw) {
@@ -2602,47 +3167,312 @@ function bindViewEvents() {
   if (scanBtn) {
     scanBtn.onclick = async () => {
       scanBtn.disabled = true;
-      scanBtn.textContent = "Escaneando…";
+      scanBtn.textContent = "Buscando UDP…";
       try {
-        const res = await client.scanLamps();
+        const res = await client.scanLamps(false);
         state.scannedLamps = res.devices || [];
-        toast(`${state.scannedLamps.length} dispositivo(s) Tuya encontrado(s) na LAN.`, "success");
+        const changedCount = state.scannedLamps.filter((d) => d.matched_lamp_id && d.ip_changed).length;
+        toast(
+          changedCount
+            ? `${state.scannedLamps.length} dispositivo(s) encontrados — ${changedCount} IP(s) alterado(s).`
+            : `${state.scannedLamps.length} dispositivo(s) Tuya encontrado(s) na LAN.`,
+          "success",
+        );
         renderMain();
       } catch (err) {
-        toast(`Erro no scan: ${err.message}`, "error");
+        toast(`Erro no scan UDP: ${err.message}`, "error");
       } finally {
         scanBtn.disabled = false;
       }
     };
   }
-  $$("[data-fill-scan]").forEach((btn) => {
-    btn.onclick = () => {
-      const dev = state.scannedLamps[Number(btn.dataset.fillScan)];
-      if (!dev) return;
-      $("#inp-lamp-id").value = dev.device_id || "";
-      $("#inp-lamp-ip").value = dev.ip_address || "";
-      $("#inp-lamp-ver").value = dev.version || "3.3";
-      toast("Campos preenchidos com o dispositivo escaneado.", "success");
+
+  const openAddLampBtn = $("#btn-open-add-lamp");
+  if (openAddLampBtn) {
+    openAddLampBtn.onclick = () => openLampModal("create", {});
+  }
+
+  const btnImportDevices = $("#btn-import-devices-json");
+  const inpImportDevices = $("#inp-import-devices-json");
+  if (btnImportDevices && inpImportDevices) {
+    btnImportDevices.onclick = () => inpImportDevices.click();
+    inpImportDevices.onchange = async () => {
+      const file = inpImportDevices.files?.[0];
+      inpImportDevices.value = "";
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const res = await client.importLampsJson(text);
+        state.snapshot = await client.fetchState(false);
+        renderMain();
+        toast(`${res.imported} lâmpada(s) importada(s) em devices.json!`, "success");
+      } catch (err) {
+        toast(`Erro ao importar devices.json: ${err.message}`, "error");
+      }
+    };
+  }
+
+  const btnImportScenes = $("#btn-import-scenes-json");
+  const inpImportScenes = $("#inp-import-scenes-json");
+  if (btnImportScenes && inpImportScenes) {
+    btnImportScenes.onclick = () => inpImportScenes.click();
+    inpImportScenes.onchange = async () => {
+      const file = inpImportScenes.files?.[0];
+      inpImportScenes.value = "";
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const res = await client.importScenesJson(text);
+        state.snapshot = await client.fetchState(false);
+        renderMain();
+        toast(`${res.imported} cena(s) importada(s) em scenes_config.json!`, "success");
+      } catch (err) {
+        toast(`Erro ao importar scenes.json: ${err.message}`, "error");
+      }
+    };
+  }
+
+  $$("[data-apply-scan-ip]").forEach((btn) => {
+    btn.onclick = async () => {
+      const devId = btn.dataset.applyScanIp;
+      const lamp = getConfiguredLampsForUi().find((l) => l.device_id === devId);
+      if (!lamp) return;
+      btn.disabled = true;
+      try {
+        await client.updateLamp(devId, {
+          name: lamp.name,
+          device_id: lamp.device_id,
+          local_key: "",
+          ip_address: btn.dataset.scanIp || "",
+          version: parseFloat(btn.dataset.scanVer || lamp.version || "3.3") || 3.3,
+          bulb_type: lamp.bulb_type || "B",
+          mac: btn.dataset.scanMac || lamp.mac || "",
+        });
+        state.scannedLamps = state.scannedLamps.map((d) =>
+          d.matched_lamp_id === devId ? { ...d, ip_changed: false, current_ip: btn.dataset.scanIp } : d,
+        );
+        state.snapshot = await client.fetchState(false);
+        toast(`IP de "${lamp.name}" atualizado para ${btn.dataset.scanIp}!`, "success");
+        renderMain();
+      } catch (err) {
+        toast(`Erro ao aplicar IP: ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+      }
     };
   });
-  const formLamp = $("#form-add-lamp");
-  if (formLamp) {
-    formLamp.onsubmit = async (ev) => {
-      ev.preventDefault();
+
+  $$("[data-add-from-scan]").forEach((btn) => {
+    btn.onclick = () => {
+      const devId = btn.dataset.addFromScan || "";
+      openLampModal("create", {
+        name: `Lâmpada ${devId.slice(-4)}`,
+        device_id: devId,
+        ip_address: btn.dataset.scanIp || "",
+        version: btn.dataset.scanVer || "3.3",
+        mac: btn.dataset.scanMac || "",
+      });
+    };
+  });
+
+  $$("[data-edit-lamp]").forEach((btn) => {
+    btn.onclick = () => {
+      const devId = btn.dataset.editLamp;
+      const lamp = getConfiguredLampsForUi().find((l) => l.device_id === devId);
+      if (lamp) openLampModal("edit", lamp);
+    };
+  });
+
+  $$("[data-delete-lamp]").forEach((btn) => {
+    btn.onclick = () => {
+      state.lampDeleteConfirmId = btn.dataset.deleteLamp;
+      renderMain();
+    };
+  });
+
+  $$("[data-test-lamp]").forEach((btn) => {
+    btn.onclick = async () => {
+      const devId = btn.dataset.testLamp;
+      const lamp = getConfiguredLampsForUi().find((l) => l.device_id === devId);
+      if (!lamp) return;
+      state.testingLampIds[devId] = true;
+      renderMain();
       try {
-        await client.saveLamp({
-          name: $("#inp-lamp-name").value.trim(),
-          device_id: $("#inp-lamp-id").value.trim(),
-          local_key: $("#inp-lamp-key").value.trim(),
-          ip_address: $("#inp-lamp-ip").value.trim(),
-          version: parseFloat($("#inp-lamp-ver").value || "3.3") || 3.3,
+        const res = await client.testLamp({
+          device_id: lamp.device_id,
+          ip_address: lamp.ip_address || lamp.configured_ip || "",
+          version: parseFloat(lamp.version || "3.3") || 3.3,
+          bulb_type: lamp.bulb_type || "B",
         });
-        toast("Lâmpada salva e carregada!", "success");
-        formLamp.reset();
+        state.lampTestResults[devId] = res;
+        toast(
+          res.ok ? `${lamp.name}: TCP 6668 OK (${res.latency_ms} ms)` : `${lamp.name}: ${res.error}`,
+          res.ok ? "success" : "error",
+        );
+      } catch (err) {
+        state.lampTestResults[devId] = { ok: false, error: err.message };
+        toast(`Erro ao testar ${lamp.name}: ${err.message}`, "error");
+      } finally {
+        delete state.testingLampIds[devId];
+        renderMain();
+      }
+    };
+  });
+
+  // Eventos do Modal de Lâmpada (Adicionar / Editar / Testar / Buscar UDP)
+  const syncLampModalDraft = () => {
+    if (!state.lampModal) return;
+    state.lampModal.name = $("#lm-name")?.value ?? state.lampModal.name;
+    state.lampModal.device_id = $("#lm-id")?.value ?? state.lampModal.device_id;
+    state.lampModal.ip_address = $("#lm-ip")?.value ?? state.lampModal.ip_address;
+    state.lampModal.local_key = $("#lm-key")?.value ?? state.lampModal.local_key;
+    state.lampModal.version = $("#lm-ver")?.value ?? state.lampModal.version;
+    state.lampModal.bulb_type = $("#lm-type")?.value ?? state.lampModal.bulb_type;
+  };
+
+  const closeLampModal = () => {
+    state.lampModal = null;
+    renderMain();
+  };
+
+  const lampBackdrop = $("#lamp-modal-backdrop");
+  bindSafeBackdropClose(lampBackdrop, closeLampModal);
+  const btnCloseLm = $("#btn-close-lamp-modal");
+  if (btnCloseLm) btnCloseLm.onclick = closeLampModal;
+  const btnCancelLm = $("#btn-cancel-lamp-modal");
+  if (btnCancelLm) btnCancelLm.onclick = closeLampModal;
+
+  const btnToggleLmKey = $("#btn-lm-toggle-key");
+  if (btnToggleLmKey) {
+    btnToggleLmKey.onclick = () => {
+      syncLampModalDraft();
+      state.lampModal.showKey = !state.lampModal.showKey;
+      renderMain();
+    };
+  }
+
+  const btnLmScanUdp = $("#btn-lm-scan-udp");
+  if (btnLmScanUdp) {
+    btnLmScanUdp.onclick = async () => {
+      syncLampModalDraft();
+      state.lampModal.scanning = true;
+      state.lampModal.feedback = null;
+      renderMain();
+      try {
+        const res = await client.scanLamps(false);
+        const devices = res.devices || [];
+        state.scannedLamps = devices;
+        const wantedId = (state.lampModal.device_id || "").trim();
+        const match = (wantedId && devices.find((d) => d.device_id === wantedId)) || devices[0];
+        if (match) {
+          state.lampModal.ip_address = match.ip_address || state.lampModal.ip_address;
+          if (!state.lampModal.device_id && match.device_id) state.lampModal.device_id = match.device_id;
+          if (match.version) state.lampModal.version = String(match.version);
+          if (match.mac) state.lampModal.mac = match.mac;
+          state.lampModal.feedback = { ok: true, text: `UDP: ${match.ip_address} (v${match.version})` };
+        } else {
+          state.lampModal.feedback = { ok: false, text: "Nenhum dispositivo encontrado via UDP." };
+        }
+      } catch (err) {
+        state.lampModal.feedback = { ok: false, text: `Erro UDP: ${err.message}` };
+      } finally {
+        if (state.lampModal) state.lampModal.scanning = false;
+        renderMain();
+      }
+    };
+  }
+
+  const btnLmTest = $("#btn-lm-test");
+  if (btnLmTest) {
+    btnLmTest.onclick = async () => {
+      syncLampModalDraft();
+      state.lampModal.testing = true;
+      state.lampModal.feedback = null;
+      renderMain();
+      try {
+        const res = await client.testLamp({
+          device_id: state.lampModal.device_id.trim(),
+          local_key: state.lampModal.local_key.trim(),
+          ip_address: state.lampModal.ip_address.trim(),
+          version: parseFloat(state.lampModal.version || "3.3") || 3.3,
+          bulb_type: state.lampModal.bulb_type || "B",
+        });
+        state.lampModal.feedback = {
+          ok: Boolean(res.ok),
+          text: res.ok ? `TCP 6668 OK · ${res.latency_ms} ms` : (res.error || "Falha na conexão"),
+        };
+      } catch (err) {
+        state.lampModal.feedback = { ok: false, text: err.message };
+      } finally {
+        if (state.lampModal) state.lampModal.testing = false;
+        renderMain();
+      }
+    };
+  }
+
+  const formLampModal = $("#form-lamp-modal");
+  if (formLampModal) {
+    formLampModal.onsubmit = async (ev) => {
+      ev.preventDefault();
+      syncLampModalDraft();
+      const m = state.lampModal;
+      const payload = {
+        name: m.name.trim(),
+        device_id: m.device_id.trim(),
+        local_key: m.local_key.trim(),
+        ip_address: m.ip_address.trim(),
+        version: parseFloat(m.version || "3.3") || 3.3,
+        bulb_type: m.bulb_type || "B",
+        mac: m.mac || "",
+      };
+      try {
+        if (m.mode === "edit" && m.original_device_id) {
+          await client.updateLamp(m.original_device_id, payload);
+          toast(`Lâmpada "${payload.name}" atualizada em devices.json!`, "success");
+        } else {
+          await client.saveLamp(payload);
+          toast(`Lâmpada "${payload.name}" adicionada em devices.json!`, "success");
+        }
+        state.lampModal = null;
         state.snapshot = await client.fetchState(false);
         renderMain();
       } catch (err) {
         toast(`Erro ao salvar lâmpada: ${err.message}`, "error");
+      }
+    };
+  }
+
+  // Confirmação de remoção de lâmpada
+  const delBackdrop = $("#lamp-delete-backdrop");
+  bindSafeBackdropClose(delBackdrop, () => {
+    state.lampDeleteConfirmId = null;
+    renderMain();
+  });
+  const btnCancelDel = $("#btn-cancel-delete-lamp");
+  if (btnCancelDel) {
+    btnCancelDel.onclick = () => {
+      state.lampDeleteConfirmId = null;
+      renderMain();
+    };
+  }
+  const btnConfirmDel = $("#btn-confirm-delete-lamp");
+  if (btnConfirmDel) {
+    btnConfirmDel.onclick = async () => {
+      const targetId = state.lampDeleteConfirmId;
+      if (!targetId) return;
+      btnConfirmDel.disabled = true;
+      try {
+        await client.deleteLamp(targetId);
+        delete state.lampTestResults[targetId];
+        if (state.selectedLampId === targetId) state.selectedLampId = "all";
+        state.lampDeleteConfirmId = null;
+        state.snapshot = await client.fetchState(false);
+        toast("Lâmpada removida do devices.json!", "success");
+        renderMain();
+      } catch (err) {
+        toast(`Erro ao remover lâmpada: ${err.message}`, "error");
+      } finally {
+        btnConfirmDel.disabled = false;
       }
     };
   }
@@ -2771,27 +3601,29 @@ client.subscribe((event, data) => {
   }
   if (event === "state_snapshot") {
     state.snapshot = data;
-    renderMain();
+    if (isAnyModalOpen()) updateChrome();
+    else renderMain();
   } else if (event === "provider_updated" && data?.provider_id) {
     state.snapshot.providers[data.provider_id] = data;
-    // Evita destruir slider ou input numérico/cor enquanto o usuário está editando ativamente
+    // Evita destruir modal ou input/select enquanto o usuário está editando ativamente
     const activeEl = document.activeElement;
-    if (activeEl && activeEl.tagName === "INPUT" && ["range", "number", "color", "text"].includes(activeEl.type)) {
+    if (isAnyModalOpen() || (activeEl && ["INPUT", "SELECT"].includes(activeEl.tagName))) {
       updateChrome();
     } else {
       renderMain();
     }
   } else if (event === "scene_applied" && data?.snapshot) {
     state.snapshot = data.snapshot;
-    renderMain();
+    if (isAnyModalOpen()) updateChrome();
+    else renderMain();
   } else if (event === "scenes_updated" && data?.scenes) {
     state.snapshot.scenes = data.scenes;
-    if (!state.editingSceneId) renderMain();
+    if (!isAnyModalOpen()) renderMain();
   } else if (event === "game_profiles_updated" && data) {
     state.snapshot.game_profiles = data;
     if (state.tab === "dualsense") {
       const activeEl = document.activeElement;
-      if (activeEl && ["INPUT", "SELECT"].includes(activeEl.tagName)) updateChrome();
+      if (isAnyModalOpen() || (activeEl && ["INPUT", "SELECT"].includes(activeEl.tagName))) updateChrome();
       else renderMain();
     }
   }

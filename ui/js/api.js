@@ -114,8 +114,16 @@ export class HubClient {
     return this._json("POST", `/api/scenes/${sceneId}/apply`);
   }
 
+  async createScene(sceneObj) {
+    return this._json("POST", "/api/scenes", sceneObj);
+  }
+
   async updateScene(sceneId, sceneObj) {
     return this._json("PUT", `/api/scenes/${encodeURIComponent(sceneId)}`, sceneObj);
+  }
+
+  async deleteScene(sceneId) {
+    return this._json("DELETE", `/api/scenes/${encodeURIComponent(sceneId)}`);
   }
 
   async masterOff() {
@@ -171,6 +179,10 @@ export class HubClient {
     return this._json("GET", "/api/system/running-processes");
   }
 
+  async listLamps() {
+    return this._json("GET", "/api/lamps");
+  }
+
   async reloadLamps() {
     return this._json("POST", "/api/lamps/reload");
   }
@@ -179,12 +191,33 @@ export class HubClient {
     return this._json("POST", "/api/lamps/sync-cloud");
   }
 
-  async scanLamps() {
-    return this._json("POST", "/api/lamps/scan");
+  async scanLamps(applyIps = false) {
+    const qs = applyIps ? "?apply_ips=true" : "";
+    return this._json("POST", `/api/lamps/scan${qs}`);
   }
 
   async saveLamp(lampPayload) {
     return this._json("POST", "/api/lamps", lampPayload);
+  }
+
+  async updateLamp(deviceId, lampPayload) {
+    return this._json("PUT", `/api/lamps/${encodeURIComponent(deviceId)}`, lampPayload);
+  }
+
+  async deleteLamp(deviceId) {
+    return this._json("DELETE", `/api/lamps/${encodeURIComponent(deviceId)}`);
+  }
+
+  async testLamp(payload) {
+    return this._json("POST", "/api/lamps/test", payload);
+  }
+
+  async importLampsJson(content) {
+    return this._json("POST", "/api/lamps/import", { content });
+  }
+
+  async importScenesJson(content) {
+    return this._json("POST", "/api/scenes/import", { content });
   }
 
   async getAutostart() {
@@ -193,6 +226,26 @@ export class HubClient {
 
   async setAutostart(enabled) {
     return this._json("POST", "/api/system/autostart", { enabled, start_in_tray: true });
+  }
+
+  async getPlatformProfile() {
+    return this._json("GET", "/api/system/platform");
+  }
+
+  async setPlatformProfile(mode) {
+    return this._json("PUT", "/api/system/platform", { mode });
+  }
+
+  async getUpdateStatus() {
+    return this._json("GET", "/api/update/status");
+  }
+
+  async checkForUpdates() {
+    return this._json("GET", "/api/update/check");
+  }
+
+  async applyUpdate() {
+    return this._json("POST", "/api/update/apply");
   }
 
   async updateConfig(updates) {

@@ -232,7 +232,7 @@ def load_lamp_configs(
             pass
 
     # 2) config/devices.json (lista `smart_lamps` ou objeto único `smart_lamp`)
-    if config_devices_file.exists():
+    if config_devices_file is not None and config_devices_file.exists():
         try:
             raw_cfg = json.loads(config_devices_file.read_text(encoding="utf-8"))
             if isinstance(raw_cfg, list):
@@ -318,6 +318,244 @@ def save_lamp_config(
     data["smart_lamps"] = lamps
     devices_file.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return devices_file
+
+
+def save_lamp_to_root_devices(
+    config: SmartLampConfig,
+    root_devices_file: Path = DEFAULT_ROOT_DEVICES_FILE,
+    *,
+    original_device_id: str | None = None,
+) -> Path:
+    """Persiste uma lâmpada diretamente no `devices.json` da raiz (formato tinytuya wizard).
+
+    Preserva campos extras (ex.: `mapping`, `product_name`) ao editar uma lâmpada existente.
+    """
+    root_devices_file.parent.mkdir(parents=True, exist_ok=True)
+    raw: Any = []
+    if root_devices_file.exists():
+        try:
+            loaded = json.loads(root_devices_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, (list, dict)):
+                raw = loaded
+        except Exception:
+            raw = []
+
+    match_ids = {cid for cid in (original_device_id, config.device_id) if cid}
+
+    if isinstance(raw, dict):
+        if isinstance(raw.get("devices"), list):
+            entries = raw["devices"]
+        elif isinstance(raw.get("smart_lamps"), list):
+            entries = raw["smart_lamps"]
+        else:
+            raw = []
+            entries = raw
+    else:
+        entries = raw
+
+    updated_idx: int | None = None
+    for idx, item in enumerate(entries):
+        if not isinstance(item, dict):
+            continue
+        eid = str(item.get("id") or item.get("device_id") or "").strip()
+        if eid in match_ids:
+            updated_idx = idx
+            break
+
+    base_entry: dict[str, Any] = dict(entries[updated_idx]) if updated_idx is not None else {}
+    # Atualiza no esquema padrão compatível com tinytuya wizard + Setup Hub
+    base_entry["name"] = config.name
+    base_entry["id"] = config.device_id
+    base_entry["key"] = config.local_key
+    base_entry["ip"] = config.ip_address
+    base_entry["version"] = str(config.version)
+    base_entry["bulb_type"] = config.bulb_type
+    if config.mac:
+        base_entry["mac"] = config.mac
+    base_entry.setdefault("category", config.category or "dj")
+    # Remove chaves duplicadas de formato alternativo para manter o JSON limpo
+    base_entry.pop("device_id", None)
+    base_entry.pop("local_key", None)
+    base_entry.pop("ip_address", None)
+
+    if updated_idx is not None:
+        entries[updated_idx] = base_entry
+    else:
+        entries.append(base_entry)
+
+    root_devices_file.write_text(
+        json.dumps(raw, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    return root_devices_file
+
+
+def delete_lamp_from_files(
+    device_id: str,
+    *,
+    root_devices_file: Path | None = DEFAULT_ROOT_DEVICES_FILE,
+    config_devices_file: Path | None = DEFAULT_CONFIG_DEVICES_FILE,
+) -> bool:
+    """Remove uma lâmpada de `devices.json` (raiz) e/ou `config/devices.json`."""
+    target = device_id.strip()
+    if not target:
+        return False
+    removed_any = False
+
+    if root_devices_file is not None and root_devices_file.exists():
+        try:
+            raw = json.loads(root_devices_file.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                filtered = [
+                    item
+                    for item in raw
+                    if not (
+                        isinstance(item, dict)
+                        and str(item.get("id") or item.get("device_id") or "").strip() == target
+                    )
+                ]
+                if len(filtered) != len(raw):
+                    root_devices_file.write_text(
+                        json.dumps(filtered, indent=2, ensure_ascii=False) + "\n",
+                        encoding="utf-8",
+                    )
+                    removed_any = True
+            elif isinstance(raw, dict):
+                changed = False
+                for key in ("devices", "smart_lamps"):
+                    arr = raw.get(key)
+                    if isinstance(arr, list):
+                        filtered = [
+                            item
+                            for item in arr
+                            if not (
+                                isinstance(item, dict)
+                                and str(item.get("id") or item.get("device_id") or "").strip() == target
+                            )
+                        ]
+                        if len(filtered) != len(arr):
+                            raw[key] = filtered
+                            changed = True
+                if changed:
+                    root_devices_file.write_text(
+                        json.dumps(raw, indent=2, ensure_ascii=False) + "\n",
+                        encoding="utf-8",
+                    )
+                    removed_any = True
+        except Exception:
+            pass
+
+    if config_devices_file is not None and config_devices_file.exists():
+        try:
+            raw_cfg = json.loads(config_devices_file.read_text(encoding="utf-8"))
+            if isinstance(raw_cfg, dict):
+                changed = False
+                lamps = raw_cfg.get("smart_lamps")
+                if isinstance(lamps, list):
+                    filtered = [
+                        item
+                        for item in lamps
+                        if not (
+                            isinstance(item, dict)
+                            and str(item.get("device_id") or item.get("id") or "").strip() == target
+                        )
+                    ]
+                    if len(filtered) != len(lamps):
+                        raw_cfg["smart_lamps"] = filtered
+                        changed = True
+                single = raw_cfg.get("smart_lamp")
+                if isinstance(single, dict):
+                    sid = str(single.get("device_id") or single.get("id") or "").strip()
+                    if sid == target:
+                        raw_cfg.pop("smart_lamp", None)
+                        changed = True
+                if changed:
+                    config_devices_file.write_text(
+                        json.dumps(raw_cfg, indent=2, ensure_ascii=False) + "\n",
+                        encoding="utf-8",
+                    )
+                    removed_any = True
+        except Exception:
+            pass
+
+    return removed_any
+
+
+def test_lamp_connection(
+    *,
+    device_id: str,
+    local_key: str,
+    ip_address: str,
+    version: float = 3.3,
+    bulb_type: str = "B",
+    timeout: float = 3.0,
+) -> dict[str, Any]:
+    """Testa conexão TCP na porta 6668 e leitura de status Tuya LAN de uma lâmpada."""
+    clean_id = device_id.strip()
+    clean_key = local_key.strip()
+    clean_ip = ip_address.strip()
+
+    if not clean_ip:
+        return {"ok": False, "latency_ms": 0, "ip_address": "", "dps": {}, "error": "IP da lâmpada não informado."}
+    if not clean_id:
+        return {"ok": False, "latency_ms": 0, "ip_address": clean_ip, "dps": {}, "error": "Device ID não informado."}
+    if not clean_key:
+        return {"ok": False, "latency_ms": 0, "ip_address": clean_ip, "dps": {}, "error": "Local Key não informada."}
+    if tinytuya is None:
+        return {"ok": False, "latency_ms": 0, "ip_address": clean_ip, "dps": {}, "error": "Biblioteca 'tinytuya' não instalada."}
+
+    start = time.monotonic()
+    bulb = None
+    try:
+        bulb = tinytuya.BulbDevice(
+            dev_id=clean_id,
+            address=clean_ip,
+            local_key=clean_key,
+            version=float(version),
+        )
+        bulb.set_socketTimeout(max(1.0, float(timeout)))
+        bulb.set_socketRetryLimit(1)
+        bulb.set_socketPersistent(False)
+        if str(bulb_type).upper() in ("A", "B", "C"):
+            bulb.set_bulb_type(str(bulb_type).upper())
+
+        resp = bulb.status()
+        latency_ms = max(1, int(round((time.monotonic() - start) * 1000)))
+        if isinstance(resp, dict) and "Error" in resp:
+            return {
+                "ok": False,
+                "latency_ms": latency_ms,
+                "ip_address": clean_ip,
+                "version": str(version),
+                "dps": {},
+                "error": f"Falha Tuya LAN ({resp.get('Err', '')}): {resp.get('Error')}",
+            }
+
+        dps = resp.get("dps", {}) if isinstance(resp, dict) else {}
+        return {
+            "ok": True,
+            "latency_ms": latency_ms,
+            "ip_address": clean_ip,
+            "version": str(version),
+            "dps": dps if isinstance(dps, dict) else {},
+            "error": None,
+        }
+    except Exception as exc:
+        latency_ms = max(1, int(round((time.monotonic() - start) * 1000)))
+        return {
+            "ok": False,
+            "latency_ms": latency_ms,
+            "ip_address": clean_ip,
+            "version": str(version),
+            "dps": {},
+            "error": f"Erro ao conectar em {clean_ip}:6668 — {exc}",
+        }
+    finally:
+        if bulb is not None:
+            try:
+                bulb.close()
+            except Exception:
+                pass
 
 
 def scan_lan_devices(max_retry: int = 8) -> list[dict[str, Any]]:
@@ -619,8 +857,19 @@ class SmartLampProvider(BaseProvider):
             valid_ids.add(cfg.device_id)
             if cfg.device_id in self._units:
                 unit = self._units[cfg.device_id]
+                old_cfg = unit.config
+                ip_changed = cfg.ip_address != old_cfg.ip_address
+                creds_changed = (
+                    cfg.local_key != old_cfg.local_key
+                    or abs(cfg.version - old_cfg.version) > 0.01
+                    or cfg.bulb_type != old_cfg.bulb_type
+                )
                 unit.config = cfg
-                if not unit.resolved_ip and cfg.ip_address:
+                if ip_changed or creds_changed or (cfg.ip_address and not unit.connected and unit.resolved_ip != cfg.ip_address):
+                    self._close_unit(unit)
+                    unit.resolved_ip = cfg.ip_address
+                    unit.last_error = None
+                elif not unit.resolved_ip and cfg.ip_address:
                     unit.resolved_ip = cfg.ip_address
             else:
                 self._units[cfg.device_id] = _LampUnit(config=cfg)
@@ -721,9 +970,12 @@ class SmartLampProvider(BaseProvider):
             unit.last_error = "Biblioteca 'tinytuya' não instalada."
             return False
 
-        # 1) Tenta IP já conhecido/em cache primeiro (conexão instantânea se DHCP não mudou)
-        candidate_ip = unit.resolved_ip or unit.config.ip_address
-        if candidate_ip:
+        # 1) Tenta primeiro o IP configurado em devices.json e eventual IP em cache (deduplicados)
+        candidates: list[str] = []
+        for ip in (unit.config.ip_address, unit.resolved_ip):
+            if ip and ip not in candidates:
+                candidates.append(ip)
+        for candidate_ip in candidates:
             try:
                 if self._try_connect_unit_at_ip(unit, candidate_ip, unit.config.version):
                     return True
@@ -740,7 +992,7 @@ class SmartLampProvider(BaseProvider):
                     ver = float(found.get("version") or unit.config.version)
                 except (TypeError, ValueError):
                     ver = unit.config.version
-                if new_ip != candidate_ip or not candidate_ip:
+                if new_ip not in candidates:
                     try:
                         if self._try_connect_unit_at_ip(unit, new_ip, ver):
                             return True

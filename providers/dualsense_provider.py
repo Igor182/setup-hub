@@ -8,18 +8,32 @@ estendida com suporte a USB (Report ID 0x02), controle da Lightbar e leitura de 
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 from dataclasses import dataclass, field
 from enum import IntEnum
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import struct
+import subprocess
 import sys
 import threading
 import zlib
 from typing import Any, Callable
+
+if sys.platform == "win32":
+    from ctypes import wintypes
+else:
+    try:
+        import fcntl as _fcntl
+    except ImportError:  # pragma: no cover
+        _fcntl = None
+
+try:
+    import hid as _hidapi
+except ImportError:  # pragma: no cover
+    _hidapi = None
 
 from .base import BaseProvider, ProviderStatus
 
@@ -682,19 +696,93 @@ def _format_bth_mac(addr_u64: int) -> str:
     return ":".join(f"{b:02X}" for b in octets)
 
 
+def _disconnect_dualsense_bluetooth_linux(
+    target_macs: list[str] | None = None,
+    strict_target: bool = False,
+) -> dict[str, Any]:
+    """Desconecta DualSense via `bluetoothctl disconnect` no Linux."""
+    target_mac_set = {m for m in (normalize_mac_hex(x) for x in (target_macs or [])) if m}
+    macs_to_disconnect: list[tuple[str, str]] = []
+
+    try:
+        proc = subprocess.run(
+            ["bluetoothctl", "devices", "Connected"],
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+            check=False,
+        )
+        for line in (proc.stdout or "").splitlines():
+            m = re.match(r"Device\s+([0-9A-Fa-f:]{17})\s+(.*)", line.strip())
+            if not m:
+                continue
+            mac_colon = m.group(1).upper()
+            mac_hex = normalize_mac_hex(mac_colon) or ""
+            name = m.group(2).strip()
+            name_low = name.lower()
+            if strict_target:
+                if mac_hex in target_mac_set:
+                    macs_to_disconnect.append((mac_colon, name))
+            elif (
+                (mac_hex in target_mac_set)
+                or ("dualsense" in name_low)
+                or ("wireless controller" in name_low)
+            ):
+                macs_to_disconnect.append((mac_colon, name))
+    except FileNotFoundError:
+        return {"disconnected": False, "devices": [], "error": "'bluetoothctl' não encontrado no sistema."}
+    except Exception as exc:
+        return {"disconnected": False, "devices": [], "error": str(exc)}
+
+    if not macs_to_disconnect and target_mac_set:
+        for hex_mac in target_mac_set:
+            colon = ":".join(hex_mac[i : i + 2] for i in range(0, 12, 2)).upper()
+            macs_to_disconnect.append((colon, "DualSense"))
+
+    disconnected_list: list[dict[str, str]] = []
+    errors: list[str] = []
+    for mac_colon, name in macs_to_disconnect:
+        try:
+            r = subprocess.run(
+                ["bluetoothctl", "disconnect", mac_colon],
+                capture_output=True,
+                text=True,
+                timeout=4.0,
+                check=False,
+            )
+            if r.returncode == 0:
+                disconnected_list.append({"name": name, "address": mac_colon})
+            else:
+                errors.append((r.stderr or r.stdout or f"Falha ao desconectar {mac_colon}").strip())
+        except Exception as exc:
+            errors.append(str(exc))
+
+    if disconnected_list:
+        return {"disconnected": True, "devices": disconnected_list, "error": None}
+    if errors:
+        return {"disconnected": False, "devices": [], "error": "; ".join(errors)}
+    return {
+        "disconnected": False,
+        "devices": [],
+        "error": "Nenhum DualSense conectado via Bluetooth foi encontrado para desligar.",
+    }
+
+
 def disconnect_dualsense_bluetooth_windows(
     known_hid_paths: list[str] | None = None,
     *,
     target_macs: list[str] | None = None,
     strict_target: bool = False,
 ) -> dict[str, Any]:
-    """Desconecta (e desliga) controles Sony DualSense pareados via Bluetooth usando `IOCTL_BTH_DISCONNECT_DEVICE`.
+    """Desconecta (e desliga) controles Sony DualSense pareados via Bluetooth.
 
-    Quando `strict_target=True` (desconexão individual de um `controller_id`), desconecta exclusivamente
-    o endereço MAC correspondente, preservando quaisquer outros controles DualSense conectados.
+    No Windows usa `IOCTL_BTH_DISCONNECT_DEVICE`; no Linux usa `bluetoothctl disconnect`.
     """
     if sys.platform != "win32":
-        return {"disconnected": False, "devices": [], "error": "Desligamento Bluetooth suportado apenas no Windows."}
+        return _disconnect_dualsense_bluetooth_linux(
+            target_macs=target_macs,
+            strict_target=strict_target,
+        )
     if _bth_apis is None:
         return {"disconnected": False, "devices": [], "error": "Biblioteca BluetoothAPIs.dll indisponível neste Windows."}
 
@@ -812,6 +900,9 @@ class _OpenDualSense:
     bt_mac: str | None = None
     controller_id: str = ""
     lightbar_initialized: bool = False
+    hid_dev: Any = None
+    hidraw_fd: int | None = None
+    permission_denied: bool = False
 
 
 @dataclass
@@ -884,8 +975,7 @@ class _Win32DualSenseHid:
 
     def refresh(self) -> int:
         if sys.platform != "win32":
-            self.last_diagnostics = "HID nativo disponível apenas no Windows."
-            return 0
+            return self._refresh_linux_hidapi()
 
         with self._lock:
             diag_lines: list[str] = []
@@ -909,6 +999,145 @@ class _Win32DualSenseHid:
 
             self.last_diagnostics = "\n".join(diag_lines)
             return len(self._devices)
+
+    def _refresh_linux_hidapi(self) -> int:
+        """Descoberta nativa de DualSense no Linux via `/sys/class/hidraw` + `/dev/hidraw*` (Bluetooth e USB)."""
+        with self._lock:
+            diag_lines: list[str] = []
+            discovered: dict[str, dict[str, Any]] = {}
+
+            hidraw_root = Path("/sys/class/hidraw")
+            if hidraw_root.exists():
+                for entry in sorted(hidraw_root.iterdir()):
+                    uevent_file = entry / "device" / "uevent"
+                    if not uevent_file.exists():
+                        continue
+                    try:
+                        uevent_text = uevent_file.read_text(encoding="utf-8", errors="ignore")
+                    except Exception:
+                        continue
+
+                    fields: dict[str, str] = {}
+                    for line in uevent_text.splitlines():
+                        if "=" in line:
+                            k, v = line.split("=", 1)
+                            fields[k.strip()] = v.strip()
+
+                    hid_id = fields.get("HID_ID", "")
+                    parts = hid_id.split(":")
+                    if len(parts) != 3:
+                        continue
+                    try:
+                        bus_type = int(parts[0], 16)
+                        vid = int(parts[1], 16)
+                        pid = int(parts[2], 16)
+                    except ValueError:
+                        continue
+
+                    if vid != SONY_VENDOR_ID or pid not in SUPPORTED_PRODUCT_IDS:
+                        continue
+
+                    dev_path = f"/dev/{entry.name}"
+                    key = dev_path.lower()
+                    # Bus 0x0005 = Bluetooth, 0x0003 = USB
+                    is_bt = bus_type == 0x0005
+                    transport = "bluetooth" if is_bt else "usb"
+                    uniq = fields.get("HID_UNIQ", "").strip()
+                    bt_mac = normalize_mac_hex(uniq) if uniq else None
+                    model_name = "DualSense Edge" if pid == DUALSENSE_EDGE_PRODUCT_ID else "DualSense"
+                    ctrl_id = compute_stable_controller_id(
+                        serial_number=uniq,
+                        bt_mac=bt_mac,
+                        device_path=dev_path,
+                    )
+                    discovered[key] = {
+                        "path": dev_path,
+                        "product_id": pid,
+                        "model_name": model_name,
+                        "transport": transport,
+                        "input_len": BT_OUTPUT_REPORT_LENGTH if is_bt else 64,
+                        "output_len": BT_OUTPUT_REPORT_LENGTH if is_bt else USB_OUTPUT_REPORT_LENGTH,
+                        "feature_len": 41,
+                        "serial_number": uniq,
+                        "bt_mac": bt_mac,
+                        "controller_id": ctrl_id,
+                    }
+
+            # Fecha descritores obsoletos
+            for stale_key in [k for k in self._devices if k not in discovered]:
+                old = self._devices.pop(stale_key)
+                self._close_linux_device(old)
+
+            # Abre novos dispositivos (ou tenta reabrir caso antes estivesse sem permissão)
+            for key, meta in discovered.items():
+                existing = self._devices.get(key)
+                if existing is not None and not existing.permission_denied:
+                    continue
+
+                fd: int | None = None
+                perm_denied = False
+                try:
+                    fd = os.open(meta["path"], os.O_RDWR | os.O_NONBLOCK)
+                    if meta["transport"] == "bluetooth" and _fcntl is not None:
+                        # HIDIOCGFEATURE(41) = _IOC(_IOC_WRITE|_IOC_READ, 'H', 0x07, 41) = 0xC0294807
+                        try:
+                            feat = bytearray(41)
+                            feat[0] = CALIBRATION_FEATURE_REPORT_ID
+                            hidiocgfeature_41 = (3 << 30) | (41 << 16) | (ord("H") << 8) | 0x07
+                            _fcntl.ioctl(fd, hidiocgfeature_41, feat, True)
+                        except Exception:
+                            pass
+                    diag_lines.append(
+                        f"Linux hidraw: aberto {meta['model_name']} ({meta['transport'].upper()}) em {meta['path']}"
+                    )
+                except PermissionError:
+                    perm_denied = True
+                    diag_lines.append(
+                        f"Linux hidraw: {meta['model_name']} detectado em {meta['path']}, mas sem permissão de escrita. "
+                        f"Execute ./scripts/setup_dualsense_udev.sh para habilitar gatilhos e LEDs."
+                    )
+                except Exception as exc:
+                    diag_lines.append(f"Linux hidraw: falha ao abrir {meta['path']}: {exc}")
+                    continue
+
+                if existing is not None:
+                    self._close_linux_device(existing)
+
+                self._devices[key] = _OpenDualSense(
+                    device_path=meta["path"],
+                    product_id=meta["product_id"],
+                    model_name=meta["model_name"],
+                    transport=meta["transport"],
+                    input_len=meta["input_len"],
+                    output_len=meta["output_len"],
+                    feature_len=meta["feature_len"],
+                    handle=0,
+                    serial_number=meta["serial_number"],
+                    bt_mac=meta["bt_mac"],
+                    controller_id=meta["controller_id"],
+                    hidraw_fd=fd,
+                    permission_denied=perm_denied,
+                )
+
+            if not discovered and not diag_lines:
+                diag_lines.append("Nenhum controle Sony DualSense (054C:0CE6/0DF2) encontrado em /dev/hidraw*.")
+            self.last_diagnostics = "\n".join(diag_lines)
+            return len(self._devices)
+
+    @staticmethod
+    def _close_linux_device(dev: _OpenDualSense) -> None:
+        if getattr(dev, "hidraw_fd", None) is not None:
+            try:
+                os.close(dev.hidraw_fd)
+            except Exception:
+                pass
+            dev.hidraw_fd = None
+        if getattr(dev, "hid_dev", None) is not None:
+            try:
+                dev.hid_dev.close()
+            except Exception:
+                pass
+            dev.hid_dev = None
 
     def _enumerate_dualsense(self, diag_lines: list[str]) -> dict[str, dict[str, Any]]:
         found: dict[str, dict[str, Any]] = {}
@@ -1090,7 +1319,23 @@ class _Win32DualSenseHid:
 
     def send_report(self, device: _OpenDualSense, report: bytes) -> bool:
         if sys.platform != "win32":
-            return False
+            with self._lock:
+                if device.permission_denied or device.hidraw_fd is None:
+                    self.last_write_status = (
+                        f"Sem permissão em {device.device_path} — execute ./scripts/setup_dualsense_udev.sh"
+                    )
+                    return False
+                try:
+                    written = os.write(device.hidraw_fd, report)
+                    if written and written > 0:
+                        self.last_write_status = f"hidraw.write({written}B): OK"
+                        return True
+                    self.last_write_status = f"hidraw.write retornou {written}"
+                    return False
+                except OSError as exc:
+                    self._remove_broken(device.device_path.lower())
+                    self.last_write_status = f"Falha hidraw.write: {exc}"
+                    return False
 
         with self._lock:
             write_bytes = report
@@ -1127,8 +1372,29 @@ class _Win32DualSenseHid:
             return False
 
     def read_battery(self, device: _OpenDualSense, timeout_ms: int = 120) -> dict[str, Any] | None:
-        """Lê um pacote HID de entrada de forma não bloqueante (OVERLAPPED) para extrair bateria."""
-        if sys.platform != "win32" or device.input_len < 55:
+        """Lê bateria via sysfs (`ps-controller-battery-*`) ou pacote HID de entrada não bloqueante."""
+        if sys.platform != "win32":
+            sysfs_batt = self._read_linux_sysfs_battery(device)
+            if sysfs_batt is not None:
+                return sysfs_batt
+            if device.hidraw_fd is None:
+                return None
+            try:
+                latest: bytes | None = None
+                for _ in range(4):
+                    try:
+                        chunk = os.read(device.hidraw_fd, 78)
+                        if not chunk:
+                            break
+                        latest = chunk
+                    except BlockingIOError:
+                        break
+                if latest:
+                    return self.parse_battery_from_input_report(latest)
+            except Exception:
+                return None
+            return None
+        if device.input_len < 55:
             return None
 
         read_handle = _kernel32.CreateFileW(
@@ -1196,10 +1462,43 @@ class _Win32DualSenseHid:
             "state": state_map.get(state_nibble, "unknown"),
         }
 
+    @staticmethod
+    def _read_linux_sysfs_battery(device: _OpenDualSense) -> dict[str, Any] | None:
+        ps_root = Path("/sys/class/power_supply")
+        if not ps_root.exists():
+            return None
+        target_mac = (device.bt_mac or normalize_mac_hex(device.serial_number) or "").lower()
+        candidates: list[Path] = []
+        for entry in ps_root.iterdir():
+            if not entry.name.startswith("ps-controller-battery-"):
+                continue
+            entry_mac = normalize_mac_hex(entry.name.replace("ps-controller-battery-", "")) or ""
+            if target_mac and entry_mac == target_mac:
+                candidates.insert(0, entry)
+            elif not target_mac:
+                candidates.append(entry)
+        for path in candidates:
+            try:
+                cap = int((path / "capacity").read_text(encoding="utf-8").strip())
+                st_raw = (path / "status").read_text(encoding="utf-8").strip().lower()
+                charging = st_raw == "charging"
+                state_str = "full" if st_raw == "full" else ("charging" if charging else "discharging")
+                return {
+                    "percent": max(0, min(100, cap)),
+                    "charging": charging,
+                    "state": state_str,
+                }
+            except Exception:
+                continue
+        return None
+
     def _remove_broken(self, key: str) -> None:
         old = self._devices.pop(key, None)
         if old is not None:
-            _kernel32.CloseHandle(old.handle)
+            if sys.platform == "win32" and getattr(old, "handle", 0):
+                _kernel32.CloseHandle(old.handle)
+            else:
+                self._close_linux_device(old)
 
     def close_device(self, device_path: str) -> bool:
         with self._lock:
@@ -1209,6 +1508,8 @@ class _Win32DualSenseHid:
                 return False
             if sys.platform == "win32" and getattr(old, "handle", 0):
                 _kernel32.CloseHandle(old.handle)
+            else:
+                self._close_linux_device(old)
             return True
 
     def close_all(self) -> None:
@@ -1216,6 +1517,8 @@ class _Win32DualSenseHid:
             for dev in self._devices.values():
                 if sys.platform == "win32" and getattr(dev, "handle", 0):
                     _kernel32.CloseHandle(dev.handle)
+                else:
+                    self._close_linux_device(dev)
             self._devices.clear()
 
 
@@ -1811,6 +2114,17 @@ class DualSenseProvider(BaseProvider):
                 else ordered[0].name
             )
 
+            perm_blocked = any(
+                getattr(self._dev_by_id.get(c.controller_id), "permission_denied", False)
+                for c in ordered
+            )
+            perm_warning = (
+                "Controle detectado, mas sem permissão de escrita em /dev/hidraw* — "
+                "execute ./scripts/setup_dualsense_udev.sh no terminal para habilitar gatilhos adaptáveis e LEDs."
+                if perm_blocked
+                else None
+            )
+
             return ProviderStatus(
                 provider_id=self.provider_id,
                 name=display,
@@ -1821,9 +2135,10 @@ class DualSenseProvider(BaseProvider):
                     "controllers_map": controllers_map,
                     "count": len(controllers_list),
                     "selected_controller": focused.to_dict() if controller_id else None,
+                    "permission_denied": perm_blocked,
                     **self._summary_state_from_controller(focused),
                 },
-                error=None,
+                error=perm_warning,
             )
 
     def set_triggers(
