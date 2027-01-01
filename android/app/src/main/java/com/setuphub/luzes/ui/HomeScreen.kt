@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
@@ -120,6 +121,7 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onRefreshLamps: () -> Unit,
     onScanUdp: () -> Unit,
+    onSyncCloud: () -> Unit,
     onTurnOffAll: () -> Unit,
     onApplyScene: (LightingScene) -> Unit,
     onSaveScene: (LightingScene, String?) -> Unit,
@@ -146,8 +148,11 @@ fun HomeScreen(
                 totalCount = totalCount,
                 isRefreshing = uiState.isRefreshing,
                 isScanningUdp = uiState.isScanningUdp,
+                showCloudSync = uiState.cloudCredentials.isConfigured,
+                isSyncingCloud = uiState.isSyncingCloud,
                 onRefresh = onRefreshLamps,
                 onScanUdp = onScanUdp,
+                onSyncCloud = onSyncCloud,
                 onOpenSettings = onOpenSettings,
             )
         },
@@ -377,8 +382,11 @@ private fun HomeTopBar(
     totalCount: Int,
     isRefreshing: Boolean,
     isScanningUdp: Boolean,
+    showCloudSync: Boolean,
+    isSyncingCloud: Boolean,
     onRefresh: () -> Unit,
     onScanUdp: () -> Unit,
+    onSyncCloud: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     Surface(
@@ -432,6 +440,14 @@ private fun HomeTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (showCloudSync) {
+                    TopIconButton(
+                        icon = Icons.Rounded.CloudDownload,
+                        contentDescription = "Sincronizar chaves Tuya Cloud",
+                        isBusy = isSyncingCloud,
+                        onClick = onSyncCloud,
+                    )
+                }
                 TopIconButton(
                     icon = Icons.Rounded.Radar,
                     contentDescription = "Descobrir IPs na LAN",

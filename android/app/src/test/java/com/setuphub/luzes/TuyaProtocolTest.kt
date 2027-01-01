@@ -3,7 +3,10 @@ package com.setuphub.luzes
 import com.setuphub.luzes.data.ConfigParser
 import com.setuphub.luzes.data.LampAction
 import com.setuphub.luzes.data.LampState
+import com.setuphub.luzes.tuya.TuyaCloudClient
 import com.setuphub.luzes.tuya.TuyaProtocol
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -200,6 +203,60 @@ class TuyaProtocolTest {
         assertEquals("colour", rgbDps["21"])
         assertTrue(rgbDps["24"] is String && (rgbDps["24"] as String).length == 12)
         assertEquals(650, rgbState.brightness)
+    }
+
+    @Test
+    fun `tuya cloud signer and parsers match tinytuya cloud`() {
+        assertEquals("openapi.tuyaus.com", TuyaCloudClient.hostForRegion("us"))
+        assertEquals("openapi.tuyaeu.com", TuyaCloudClient.hostForRegion("EU"))
+        assertEquals("openapi.tuyain.com", TuyaCloudClient.hostForRegion("in"))
+        assertEquals("openapi-sg.iotbing.com", TuyaCloudClient.hostForRegion("sg"))
+        assertEquals("openapi.tuyacn.com", TuyaCloudClient.hostForRegion("cn"))
+
+        val tokenSig = TuyaCloudClient.buildSignature(
+            apiKey = "my_api_key",
+            apiSecret = "my_api_secret",
+            timestampMs = 1700000000000L,
+            method = "GET",
+            pathWithQuery = "/v1.0/token?grant_type=1",
+            body = "",
+            accessToken = null,
+        )
+        assertEquals("3EC658AD969F5484433C1587B72D6AAFC993E9708E94C6E614C2994DE5EEF08D", tokenSig)
+
+        val devicesSig = TuyaCloudClient.buildSignature(
+            apiKey = "my_api_key",
+            apiSecret = "my_api_secret",
+            timestampMs = 1700000000000L,
+            method = "GET",
+            pathWithQuery = "/v1.0/users/uid123/devices",
+            body = "",
+            accessToken = "tok_abc",
+        )
+        assertEquals("19B95C2174564E6D93EAC4255CF45C399A3868E9FCE25B50A6EAD1E1DD914A4E", devicesSig)
+
+        val creds = ConfigParser.parseTinyTuyaJson(
+            """{"apiKey":"k123","apiSecret":"s456","apiRegion":"US","apiDeviceID":"dev_abc"}""",
+        )
+        assertTrue(creds.isConfigured)
+        assertEquals("us", creds.apiRegion)
+        assertEquals("k123", creds.apiKey)
+        assertEquals("s456", creds.apiSecret)
+        assertEquals("dev_abc", creds.apiDeviceId)
+
+        val rawCloudList = listOf(
+            Json.parseToJsonElement(
+                """{"id":"lamp1","name":"Quarto - lâmpada","local_key":"NEW_KEY_12345678","category":"dj","mac":"AA:BB:CC"}""",
+            ) as JsonObject,
+            Json.parseToJsonElement(
+                """{"id":"plug1","name":"Tomada","local_key":"PLUG_KEY_1234567","category":"cz"}""",
+            ) as JsonObject,
+        )
+        val parsedLamps = TuyaCloudClient.parseCloudDeviceList(rawCloudList)
+        assertEquals(1, parsedLamps.size)
+        assertEquals("lamp1", parsedLamps[0].deviceId)
+        assertEquals("NEW_KEY_12345678", parsedLamps[0].localKey)
+        assertEquals("aa:bb:cc", parsedLamps[0].mac)
     }
 
     private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }

@@ -16,6 +16,8 @@ import com.setuphub.luzes.data.LampState
 import com.setuphub.luzes.data.LampUiModel
 import com.setuphub.luzes.data.LightingScene
 import com.setuphub.luzes.data.LocalStorage
+import com.setuphub.luzes.data.TuyaCloudCredentials
+import com.setuphub.luzes.tuya.TuyaCloudClient
 import com.setuphub.luzes.tuya.TuyaLanClient
 import com.setuphub.luzes.tuya.TuyaProtocol
 import com.setuphub.luzes.tuya.TuyaUdpDiscovery
@@ -39,6 +41,8 @@ data class MainUiState(
     val isRefreshing: Boolean = false,
     val isMasterOffBusy: Boolean = false,
     val isScanningUdp: Boolean = false,
+    val isSyncingCloud: Boolean = false,
+    val cloudCredentials: TuyaCloudCredentials = TuyaCloudCredentials(),
     val isWifiConnected: Boolean = true,
     val discoveredDevices: List<DiscoveredTuyaDevice> = emptyList(),
     val pendingIpUpdates: Map<String, DiscoveredTuyaDevice> = emptyMap(),
@@ -51,6 +55,7 @@ data class MainUiState(
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val storage = LocalStorage(application)
     private val lanClient = TuyaLanClient()
+    private val cloudClient = TuyaCloudClient()
     private val udpDiscovery = TuyaUdpDiscovery(application)
 
     private val _uiState = MutableStateFlow(MainUiState())
@@ -61,9 +66,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         val savedLamps = storage.loadLamps()
         val savedScenes = storage.loadScenes()
+        val savedCloud = storage.loadCloudCredentials()
         _uiState.value = MainUiState(
             lamps = savedLamps.map { LampUiModel(config = it) },
             scenes = savedScenes,
+            cloudCredentials = savedCloud,
             isWifiConnected = checkWifiConnected(),
         )
         if (savedLamps.isNotEmpty()) {
@@ -472,6 +479,156 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             showBanner("${lamp.name}: ${result.message}", isError = !result.success)
+        }
+    }
+
+    fun importTinyTuyaFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val content = getApplication<Application>().contentResolver
+                        .openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        ?: throw IllegalStateException("Não foi possível ler o arquivo selecionado.")
+                    ConfigParser.parseTinyTuyaJson(content)
+                }
+            }
+
+            outcome.fold(
+                onSuccess = { creds ->
+                    storage.saveCloudCredentials(creds)
+                    _uiState.update { it.copy(cloudCredentials = creds) }
+                    showBanner("tinytuya.json salvo! Sincronizando chaves com a Tuya Cloud…")
+                    syncCloudKeysAndIps()
+                },
+                onFailure = { err ->
+                    showBanner("Erro ao importar tinytuya.json: ${err.message}", isError = true)
+                },
+            )
+        }
+    }
+
+    fun saveCloudCredentials(credentials: TuyaCloudCredentials) {
+        val clean = TuyaCloudCredentials(
+            apiRegion = credentials.apiRegion.trim().lowercase().ifBlank { "us" },
+            apiKey = credentials.apiKey.trim(),
+            apiSecret = credentials.apiSecret.trim(),
+            apiDeviceId = credentials.apiDeviceId.trim(),
+        )
+        if (!clean.isConfigured) {
+            showBanner("Informe ao menos API Key e API Secret da Tuya Cloud.", isError = true)
+            return
+        }
+        storage.saveCloudCredentials(clean)
+        _uiState.update { it.copy(cloudCredentials = clean) }
+        showBanner("Credenciais Tuya Cloud salvas no dispositivo.")
+    }
+
+    fun syncCloudKeysAndIps() {
+        if (_uiState.value.isSyncingCloud) return
+        val creds = _uiState.value.cloudCredentials
+        if (!creds.isConfigured) {
+            showBanner(
+                "Importe o arquivo tinytuya.json em Configurações para sincronizar chaves pela nuvem.",
+                isError = true,
+            )
+            return
+        }
+
+        val wifiOk = checkWifiConnected()
+        _uiState.update { it.copy(isWifiConnected = wifiOk, isSyncingCloud = true) }
+
+        viewModelScope.launch {
+            val currentLamps = _uiState.value.lamps
+            val knownIds = currentLamps.map { it.config.deviceId }.toSet()
+
+            val (cloudResult, discovered) = coroutineScope {
+                val cloudDeferred = async {
+                    cloudClient.fetchLamps(
+                        credentials = creds,
+                        fallbackDeviceIds = currentLamps.map { it.config.deviceId },
+                        knownLampIds = knownIds,
+                    )
+                }
+                val udpDeferred = async {
+                    runCatching { udpDiscovery.scan(durationMs = 3500L) }.getOrDefault(emptyList())
+                }
+                cloudDeferred.await() to udpDeferred.await()
+            }
+
+            cloudResult.fold(
+                onSuccess = { cloudLamps ->
+                    val lanById = discovered.associateBy { it.deviceId }
+                    val lanByMac = discovered
+                        .filter { it.mac.isNotBlank() }
+                        .associateBy { it.mac.lowercase() }
+
+                    val merged = linkedMapOf<String, LampUiModel>()
+                    currentLamps.forEach { merged[it.config.deviceId] = it }
+
+                    var keysUpdated = 0
+                    var ipsUpdated = 0
+
+                    for (cloudCfg in cloudLamps) {
+                        val existing = merged[cloudCfg.deviceId]
+                        val lanMatch = lanById[cloudCfg.deviceId]
+                            ?: cloudCfg.mac.takeIf { it.isNotBlank() }?.let { lanByMac[it.lowercase()] }
+                        val newIp = lanMatch?.ipAddress?.trim().orEmpty()
+                        val newVer = lanMatch?.version?.trim().orEmpty()
+
+                        if (existing != null) {
+                            val oldCfg = existing.config
+                            val keyChanged = oldCfg.localKey != cloudCfg.localKey
+                            val ipChanged = newIp.isNotBlank() && oldCfg.ipAddress != newIp
+                            if (keyChanged) keysUpdated++
+                            if (ipChanged) ipsUpdated++
+
+                            val updatedCfg = oldCfg.copy(
+                                name = oldCfg.name.ifBlank { cloudCfg.name },
+                                localKey = cloudCfg.localKey,
+                                ipAddress = newIp.ifBlank { oldCfg.ipAddress },
+                                version = newVer.ifBlank { oldCfg.version },
+                                mac = cloudCfg.mac.ifBlank { oldCfg.mac },
+                                category = cloudCfg.category.ifBlank { oldCfg.category },
+                            )
+                            merged[cloudCfg.deviceId] = existing.copy(
+                                config = updatedCfg,
+                                state = existing.state.copy(lastError = null),
+                            )
+                        } else {
+                            keysUpdated++
+                            if (newIp.isNotBlank()) ipsUpdated++
+                            val newCfg = cloudCfg.copy(
+                                ipAddress = newIp,
+                                version = newVer.ifBlank { cloudCfg.version },
+                            )
+                            merged[cloudCfg.deviceId] = LampUiModel(config = newCfg)
+                        }
+                    }
+
+                    val finalList = merged.values.toList()
+                    storage.saveLamps(finalList.map { it.config })
+                    _uiState.update {
+                        it.copy(
+                            lamps = finalList,
+                            discoveredDevices = discovered,
+                            pendingIpUpdates = emptyMap(),
+                            isSyncingCloud = false,
+                        )
+                    }
+
+                    val msg = if (keysUpdated > 0 || ipsUpdated > 0) {
+                        "Sincronizado! $keysUpdated chave(s) e $ipsUpdated IP(s) atualizados."
+                    } else {
+                        "Chaves e IPs já estão atualizados (${cloudLamps.size} lâmpada(s))."
+                    }
+                    showBanner(msg)
+                    refreshAllLamps()
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(isSyncingCloud = false) }
+                    showBanner("Falha ao sincronizar com Tuya Cloud: ${err.message}", isError = true)
+                },
+            )
         }
     }
 

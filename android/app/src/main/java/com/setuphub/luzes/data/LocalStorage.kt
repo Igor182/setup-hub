@@ -9,6 +9,7 @@ class LocalStorage(context: Context) {
     private val appContext = context.applicationContext
     private val lampsFile = File(appContext.filesDir, "lamps_store.json")
     private val scenesFile = File(appContext.filesDir, "scenes_store.json")
+    private val cloudFile = File(appContext.filesDir, "tuya_cloud_store.json")
 
     private val json = Json {
         prettyPrint = true
@@ -43,6 +44,23 @@ class LocalStorage(context: Context) {
         val defaults = ConfigParser.defaultScenes()
         saveScenes(defaults)
         return defaults
+    }
+
+    fun loadCloudCredentials(): TuyaCloudCredentials {
+        if (!cloudFile.exists()) return TuyaCloudCredentials()
+        return runCatching {
+            json.decodeFromString<TuyaCloudCredentials>(cloudFile.readText(Charsets.UTF_8))
+        }.getOrDefault(TuyaCloudCredentials())
+    }
+
+    fun saveCloudCredentials(credentials: TuyaCloudCredentials) {
+        cloudFile.writeText(json.encodeToString(credentials), Charsets.UTF_8)
+    }
+
+    fun clearCloudCredentials() {
+        if (cloudFile.exists()) {
+            cloudFile.delete()
+        }
     }
 
     companion object {

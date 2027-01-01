@@ -18,6 +18,9 @@ object TuyaCrypto {
     fun md5(data: ByteArray): ByteArray =
         MessageDigest.getInstance("MD5").digest(data)
 
+    fun sha256(data: ByteArray): ByteArray =
+        MessageDigest.getInstance("SHA-256").digest(data)
+
     fun crc32(data: ByteArray, offset: Int = 0, length: Int = data.size - offset): Int {
         val crc = CRC32()
         crc.update(data, offset, length)

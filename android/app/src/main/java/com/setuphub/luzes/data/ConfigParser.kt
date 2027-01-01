@@ -208,6 +208,37 @@ object ConfigParser {
         )
     }
 
+    /**
+     * Lê o arquivo `tinytuya.json` gerado pelo `tinytuya wizard` para sincronização na Tuya Cloud.
+     */
+    fun parseTinyTuyaJson(raw: String): TuyaCloudCredentials {
+        val root = json.parseToJsonElement(raw.trim()) as? JsonObject
+            ?: throw IllegalArgumentException("Formato de tinytuya.json inválido (esperado objeto JSON).")
+
+        val apiRegion = (root.stringOrNull("apiRegion") ?: root.stringOrNull("api_region") ?: "us")
+            .trim()
+            .lowercase()
+            .ifBlank { "us" }
+        val apiKey = (root.stringOrNull("apiKey") ?: root.stringOrNull("api_key")).orEmpty().trim()
+        val apiSecret = (root.stringOrNull("apiSecret") ?: root.stringOrNull("api_secret")).orEmpty().trim()
+        val apiDeviceId = (
+            root.stringOrNull("apiDeviceID")
+                ?: root.stringOrNull("apiDeviceId")
+                ?: root.stringOrNull("api_device_id")
+            ).orEmpty().trim()
+
+        if (apiKey.isBlank() || apiSecret.isBlank()) {
+            throw IllegalArgumentException("Credenciais 'apiKey' e 'apiSecret' não encontradas no tinytuya.json.")
+        }
+
+        return TuyaCloudCredentials(
+            apiRegion = apiRegion,
+            apiKey = apiKey,
+            apiSecret = apiSecret,
+            apiDeviceId = apiDeviceId,
+        )
+    }
+
     fun defaultScenes(): List<LightingScene> = listOf(
         LightingScene(
             id = "work_focus",

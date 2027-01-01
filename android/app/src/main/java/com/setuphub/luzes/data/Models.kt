@@ -100,3 +100,14 @@ data class ConnectionTestResult(
     val latencyMs: Long = 0L,
     val message: String,
 )
+
+@Serializable
+data class TuyaCloudCredentials(
+    val apiRegion: String = "us",
+    val apiKey: String = "",
+    val apiSecret: String = "",
+    val apiDeviceId: String = "",
+) {
+    val isConfigured: Boolean
+        get() = apiKey.isNotBlank() && apiSecret.isNotBlank()
+}

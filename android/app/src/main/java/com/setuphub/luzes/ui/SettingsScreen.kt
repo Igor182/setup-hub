@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -24,9 +25,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -69,6 +72,7 @@ import com.setuphub.luzes.data.ConnectionTestResult
 import com.setuphub.luzes.data.DiscoveredTuyaDevice
 import com.setuphub.luzes.data.LampConfig
 import com.setuphub.luzes.data.LocalStorage
+import com.setuphub.luzes.data.TuyaCloudCredentials
 import com.setuphub.luzes.ui.theme.SetupHubColors
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -78,6 +82,9 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onImportDevices: (Uri) -> Unit,
     onImportScenes: (Uri) -> Unit,
+    onImportTinyTuya: (Uri) -> Unit,
+    onSaveCloudCredentials: (TuyaCloudCredentials) -> Unit,
+    onSyncCloud: () -> Unit,
     onResetDefaultScenes: () -> Unit,
     onScanUdp: () -> Unit,
     onApplyDiscoveredIp: (String) -> Unit,
@@ -91,6 +98,7 @@ fun SettingsScreen(
     var editingLamp by remember { mutableStateOf<LampConfig?>(null) }
     var editingOriginalId by remember { mutableStateOf<String?>(null) }
     var showEditorDialog by remember { mutableStateOf(false) }
+    var showCloudDialog by remember { mutableStateOf(false) }
     var pendingDeleteLamp by remember { mutableStateOf<LampConfig?>(null) }
 
     val devicesPicker = rememberLauncherForActivityResult(
@@ -103,6 +111,12 @@ fun SettingsScreen(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) onImportScenes(uri)
+    }
+
+    val tinyTuyaPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) onImportTinyTuya(uri)
     }
 
     Scaffold(
@@ -240,6 +254,101 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 "Restaurar cenas padrão (${uiState.scenes.size} ativas)",
+                                color = SetupHubColors.TextSecondary,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Bloco Sincronização Tuya Cloud (atualiza local_key após reset sem precisar do PC)
+            item(key = "cloud_sync_section") {
+                val creds = uiState.cloudCredentials
+                Surface(
+                    color = SetupHubColors.Card,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, SetupHubColors.Border),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "SINCRONIZAR CHAVES (TUYA CLOUD)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SetupHubColors.TextSecondary,
+                        )
+                        Text(
+                            text = if (creds.isConfigured) {
+                                "Credenciais salvas (Região: ${creds.apiRegion.uppercase()} · API Key: ${LocalStorage.maskLocalKey(creds.apiKey)}). Se uma lâmpada resetar ou trocar de IP, toque abaixo para atualizar tudo automaticamente."
+                            } else {
+                                "Importe o arquivo tinytuya.json uma única vez para buscar novas chaves locais na Tuya Cloud + IPs na LAN direto pelo celular, mesmo com o PC desligado."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SetupHubColors.TextSecondary,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = { tinyTuyaPicker.launch(arrayOf("application/json", "text/*", "*/*")) },
+                                enabled = !uiState.isSyncingCloud,
+                                border = BorderStroke(1.dp, SetupHubColors.BorderStrong),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Key,
+                                    contentDescription = null,
+                                    tint = SetupHubColors.TextPrimary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("tinytuya.json", color = SetupHubColors.TextPrimary, maxLines = 1)
+                            }
+                            Button(
+                                onClick = onSyncCloud,
+                                enabled = creds.isConfigured && !uiState.isSyncingCloud,
+                                colors = ButtonDefaults.buttonColors(containerColor = SetupHubColors.AccentBlue),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                if (uiState.isSyncingCloud) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White,
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Rounded.CloudDownload,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    if (uiState.isSyncingCloud) "Sincronizando…" else "Sincronizar",
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        TextButton(
+                            onClick = { showCloudDialog = true },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Edit,
+                                contentDescription = null,
+                                tint = SetupHubColors.TextSecondary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                if (creds.isConfigured) "Editar credenciais Tuya Cloud" else "Inserir credenciais manualmente",
                                 color = SetupHubColors.TextSecondary,
                                 style = MaterialTheme.typography.bodySmall,
                             )
@@ -407,6 +516,17 @@ fun SettingsScreen(
 
             item { Spacer(modifier = Modifier.height(24.dp)) }
         }
+    }
+
+    if (showCloudDialog) {
+        CloudCredentialsDialog(
+            initial = uiState.cloudCredentials,
+            onDismiss = { showCloudDialog = false },
+            onConfirm = { updated ->
+                onSaveCloudCredentials(updated)
+                showCloudDialog = false
+            },
+        )
     }
 
     if (showEditorDialog && editingLamp != null) {
@@ -881,6 +1001,123 @@ private fun LampEditorDialog(
                     )
                 },
                 enabled = deviceId.isNotBlank() && localKey.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = SetupHubColors.AccentBlue),
+            ) {
+                Text("Salvar")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar", color = SetupHubColors.TextSecondary)
+            }
+        },
+    )
+}
+
+@Composable
+private fun CloudCredentialsDialog(
+    initial: TuyaCloudCredentials,
+    onDismiss: () -> Unit,
+    onConfirm: (TuyaCloudCredentials) -> Unit,
+) {
+    var apiRegion by remember { mutableStateOf(initial.apiRegion.ifBlank { "us" }) }
+    var apiKey by remember { mutableStateOf(initial.apiKey) }
+    var apiSecret by remember { mutableStateOf(initial.apiSecret) }
+    var apiDeviceId by remember { mutableStateOf(initial.apiDeviceId) }
+    var showSecret by remember { mutableStateOf(false) }
+
+    val textColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = SetupHubColors.AccentBlue,
+        unfocusedBorderColor = SetupHubColors.BorderStrong,
+        focusedTextColor = SetupHubColors.TextPrimary,
+        unfocusedTextColor = SetupHubColors.TextPrimary,
+        focusedLabelColor = SetupHubColors.AccentBlue,
+        unfocusedLabelColor = SetupHubColors.TextSecondary,
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SetupHubColors.Card,
+        title = {
+            Text(
+                text = "Credenciais Tuya Cloud",
+                color = SetupHubColors.TextPrimary,
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Região", style = MaterialTheme.typography.bodySmall, color = SetupHubColors.TextSecondary)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf("us", "eu", "cn", "in", "sg").forEach { region ->
+                        FilterChip(
+                            selected = apiRegion.equals(region, ignoreCase = true),
+                            onClick = { apiRegion = region },
+                            label = { Text(region.uppercase()) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = SetupHubColors.AccentBlueSoft,
+                                selectedLabelColor = Color.White,
+                                containerColor = SetupHubColors.Muted,
+                                labelColor = SetupHubColors.TextSecondary,
+                            ),
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
+                    label = { Text("API Key (Access ID)") },
+                    singleLine = true,
+                    colors = textColors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = apiSecret,
+                    onValueChange = { apiSecret = it },
+                    label = { Text("API Secret (Access Secret)") },
+                    singleLine = true,
+                    visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showSecret = !showSecret }) {
+                            Icon(
+                                imageVector = if (showSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showSecret) "Ocultar" else "Mostrar",
+                                tint = SetupHubColors.TextSecondary,
+                            )
+                        }
+                    },
+                    colors = textColors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = apiDeviceId,
+                    onValueChange = { apiDeviceId = it },
+                    label = { Text("Device ID de referência (opcional)") },
+                    singleLine = true,
+                    colors = textColors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirm(
+                        TuyaCloudCredentials(
+                            apiRegion = apiRegion.trim().lowercase().ifBlank { "us" },
+                            apiKey = apiKey.trim(),
+                            apiSecret = apiSecret.trim(),
+                            apiDeviceId = apiDeviceId.trim(),
+                        ),
+                    )
+                },
+                enabled = apiKey.isNotBlank() && apiSecret.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = SetupHubColors.AccentBlue),
             ) {
                 Text("Salvar")
